@@ -1,6 +1,6 @@
 # 贡献指南
 
-欢迎提交问题报告和改动。开始前请先读 [README.public.md](README.public.md)、[SECURITY.md](SECURITY.md) 和 [PRIVACY.md](PRIVACY.md)；涉及安全的问题请按 SECURITY.md 私下报告，不要先开公开 issue 贴细节。
+欢迎提交问题报告和改动。开始前请先读仓库首页 README、[SECURITY.md](SECURITY.md) 和 [PRIVACY.md](PRIVACY.md)；涉及安全的问题请按 SECURITY.md 私下报告，不要先开公开 issue 贴细节。
 
 ## 许可证状态
 
@@ -10,7 +10,7 @@
 - 新增第三方依赖/素材必须确认许可证兼容并保留声明；
 - 发布前检查 `LICENSE`、README 和 `package.json` 的许可证字段一致。
 
-维护者会同步更新 `LICENSE`、`README.public.md` 和元数据。
+维护者会同步更新 `LICENSE`、README 和元数据。
 
 ## 环境
 
@@ -39,11 +39,11 @@ node scripts/verify-build.mjs               # 校验大小、buildId/sourceHash�
   - 不引入未在 PRIVACY.md 说明的网络请求或数据收集。
 - 改动工具、权限、沙箱、路径守卫、审批或密钥存储时，请补对应测试，并在 PR 中写明威胁模型影响；不要在没有证据的情况下声称“已修复所有安全问题”。
 - 常规测试不得访问真实 Provider 或真实网络；使用注入的 fetch/mock。不要提交真实 Key、个人文件、设备标识或私有地址。
-- 保持 `README.public.md` 面向公开用户；内部维护记录、私有路径和旧交付目录不要带入公开树。
+- 保持 README 面向公开用户；内部维护记录、私有路径和旧交付目录不要带入公开树。
 
 ## 文档与测试
 
-- 行为变化请更新 `README.public.md`；安全边界变化更新 `SECURITY.md`；数据存储或外部数据流变化更新 `PRIVACY.md`。
+- 行为变化请更新 README；安全边界变化更新 `SECURITY.md`；数据存储或外部数据流变化更新 `PRIVACY.md`。
 - 修复 bug 请带回归测试。涉及快照、审批、路径、Agent 工具和 UI 的改动尤其重要。
 - 当前测试套件是 Node 单元测试；浏览器级手工检查脚本位于 `tests/`、`agent/tests/` 下的 HTML/JS 文件，它们不代替 CI，也不是完整 E2E。需要浏览器验证时请在 PR 中注明浏览器版本与结果。
 

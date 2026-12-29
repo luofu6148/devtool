@@ -24,6 +24,7 @@
     'subagent.fork',
     'subagent.list',
     'subagent.wait',
+    'subagent.stop',
     'send_message',
     'team.task.create',
     'team.task.list',

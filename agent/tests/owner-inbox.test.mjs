@@ -585,6 +585,113 @@ test('inbox: cancelJobNotice 从统一收件箱撤回 job 通知；同批队友�
   assert.equal(env.service.getInbox(root2.id).pending, 0);
 });
 
+test('stopped 子代理：超时后纯 job 通知不唤醒；队长 send_message 与用户普通消息仍可唤醒', async (t) => {
+  const gate = deferred();
+  const childTexts = [];
+  const childAllTexts = [];
+  const env = await setup(async (request) => {
+    const u = lastUserContent(request);
+    childTexts.push(u);
+    childAllTexts.push(allUserText(request));
+    if (u === '慢任务') {
+      await gate.promise;
+      return makeResponse('慢任务结果');
+    }
+    if (u.includes('继续')) return makeResponse('继续结果');
+    if (u.includes('用户回来')) return makeResponse('用户消息结果');
+    if (u.includes('job_child_1')) return makeResponse('已处理 job');
+    return makeResponse('其他');
+  }, {
+    managerOptions: { timeBudgetMs: 80, cancelTimeoutMs: 20 },
+    serviceOptions: { subagentDigestDelayMs: 20 }
+  });
+  cleanup(t, env);
+  const root = await initRoot(env, { title: '停止测试根' });
+  const child = await env.manager.spawn({
+    parentSessionId: root.id,
+    parentAgentId: 'root',
+    brief: '慢任务',
+    title: '超时子代理'
+  });
+  await waitFor(() => childTexts.includes('慢任务'));
+  await waitFor(() => env.manager.getTask(child.jobId).state === 'error');
+  const timedTask = env.manager.getTask(child.jobId);
+  assert.equal(timedTask.error.reason, 'timeout');
+  assert.equal(timedTask.timeBudgetMs, 80);
+  assert.equal(timedTask.timeoutTriggered, true);
+  assert.equal(timedTask.timedOut, true);
+  assert.equal(env.service.isSubagentStopped(child.sessionId), true);
+  assert.equal(env.service.getInbox(child.sessionId).pending, 0);
+  const rootProj = await env.store.getProjection(root.id);
+  const subEntry = rootProj.subagents.find((item) => item.jobId === child.jobId);
+  assert.ok(subEntry);
+  assert.equal(subEntry.timeBudgetMs, 80);
+  assert.equal(subEntry.timeoutTriggered, true);
+  assert.equal(subEntry.timedOut, true);
+  const startsAfterTimeout = runStarts(env, child.sessionId);
+  gate.resolve();
+  await sleep(40);
+
+  // 超时后给子会话投递纯 job 通知：保留在收件箱但不自动启动 run。
+  const jobRes = await env.service.notifyJobFinished({
+    sessionId: child.sessionId,
+    agentId: child.agentId,
+    depth: 1,
+    jobId: 'job_child_1',
+    kind: 'test.run',
+    label: '后台测试',
+    state: 'done',
+    ok: true,
+    text: 'background job job_child_1 (test.run) finished [status: done].'
+  });
+  assert.equal(jobRes.ok, true);
+  await sleep(140);
+  assert.equal(runStarts(env, child.sessionId), startsAfterTimeout, '纯 job 通知不得唤醒已 stopped 的子代理');
+  const childInbox = env.service.getInbox(child.sessionId);
+  assert.equal(childInbox.pending, 1);
+  assert.equal(childInbox.jobCount, 1);
+  assert.equal(childInbox.wakeScheduled, false);
+
+  // 队长 send_message（agent-message）是显式唤醒：允许启动新一轮 run 并清除 stopped。
+  const sent = await env.manager.sendMessage({
+    fromSessionId: root.id,
+    fromAgentId: 'root',
+    to: child.agentId,
+    content: '继续补充'
+  });
+  assert.equal(sent.ok, true);
+  await waitFor(() => runStarts(env, child.sessionId) >= startsAfterTimeout + 1);
+  await waitFor(() => env.manager.getTask(child.jobId).state === 'done');
+  assert.equal(env.service.isSubagentStopped(child.sessionId), false);
+  assert.equal(env.manager.getTask(child.jobId).timedOut, false);
+  assert.ok(childTexts.some((text) => text.includes('继续补充')));
+  assert.ok(childTexts.some((text) => text.includes('job_child_1')), '显式唤醒批次应带出保留的 job 通知');
+
+  // 用户从 UI 发普通消息（非 synthetic）也能唤醒被标记 stopped 的子代理。
+  env.service.markSubagentStopped(child.sessionId, true);
+  await env.service.notifyJobFinished({
+    sessionId: child.sessionId,
+    agentId: child.agentId,
+    depth: 1,
+    jobId: 'job_child_2',
+    kind: 'test.run',
+    label: '后台测试',
+    state: 'done',
+    ok: true,
+    text: 'background job job_child_2 (test.run) finished [status: done].'
+  });
+  const beforeUser = runStarts(env, child.sessionId);
+  await sleep(120);
+  assert.equal(runStarts(env, child.sessionId), beforeUser, '纯 job 通知不得唤醒 stopped 子代理');
+  const userSent = await env.service.sendMessage(child.sessionId, '用户回来', { agentId: child.agentId, depth: 1, subagent: true });
+  assert.equal(userSent.queued, false);
+  const userResult = await userSent.promise;
+  assert.equal(userResult.status, 'done');
+  assert.equal(runStarts(env, child.sessionId), beforeUser + 1);
+  assert.equal(env.service.isSubagentStopped(child.sessionId), false);
+  assert.ok(childAllTexts.some((text) => text.includes('用户回来')));
+});
+
 test('prompt: 收尾规则要求检查/收集/取消后台 job 与队友任务，并限制最终验收措辞', () => {
   const { AG } = loadAgent(['util.js', 'prompt.js']);
   const prompt = AG.buildSystemPrompt();

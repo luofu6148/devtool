@@ -40,7 +40,9 @@
   var DEFAULT_MAX_MESSAGES = 8;
   var DEFAULT_MAX_MESSAGE_CHARS = 4000;
   var DEFAULT_MAX_MESSAGES_PER_PAIR = 4;
-  var DEFAULT_TIME_BUDGET_MS = 180000;
+  // 子代理默认不设时间上限（0=不限）；只有会话设置或显式 options.timeBudgetMs > 0 才计时。
+  var DEFAULT_TIME_BUDGET_MS = 0;
+  var MAX_TIME_BUDGET_MS = 86400000;
   var DEFAULT_TOKEN_BUDGET = 120000;
   var DEFAULT_POLL_MS = 100;
   var DEFAULT_CANCEL_TIMEOUT_MS = 500;
@@ -75,6 +77,29 @@
     n = Math.floor(n);
     if (!allowZero && n <= 0) return fallback;
     return n;
+  }
+
+  /*
+   * 时间上限：默认 0（不限）；显式 options.timeBudgetMs 用于兜底/测试，
+   * 允许 0 或 1..86400000 的整数（会话设置对用户侧另有限制 1000..86400000）。
+   */
+  function normalizeTimeBudgetOption(v) {
+    if (v === undefined || v === null || v === '') return DEFAULT_TIME_BUDGET_MS;
+    if (typeof v !== 'number' || !isFinite(v) || Math.floor(v) !== v) {
+      throw mkError('EINVAL', 'timeBudgetMs 必须是整数（0 或 1..' + MAX_TIME_BUDGET_MS + '）', { field: 'timeBudgetMs' });
+    }
+    if (v < 0 || v > MAX_TIME_BUDGET_MS) {
+      throw mkError('EINVAL', 'timeBudgetMs 超出范围（0 或 1..' + MAX_TIME_BUDGET_MS + '）', { field: 'timeBudgetMs' });
+    }
+    return v;
+  }
+
+  function readSessionTimeLimit(meta) {
+    if (!isPlainObject(meta)) return 0;
+    var v = meta.subagentTimeLimitMs;
+    if (typeof v !== 'number' || !isFinite(v) || Math.floor(v) !== v) return 0;
+    if (v < 1000 || v > MAX_TIME_BUDGET_MS) return 0;
+    return v;
   }
 
   function nowIso() {
@@ -239,7 +264,7 @@
     var maxMessagesPerPair = countOption(options.maxMessagesPerPair, DEFAULT_MAX_MESSAGES_PER_PAIR, false);
     var maxTotalMessageChars = countOption(options.maxTotalMessageChars,
       maxMessageChars * maxMessagesPerSession, false);
-    var timeBudgetMs = countOption(options.timeBudgetMs, DEFAULT_TIME_BUDGET_MS, true);
+    var timeBudgetMs = normalizeTimeBudgetOption(options.timeBudgetMs);
     var tokenBudget = countOption(options.tokenBudget, DEFAULT_TOKEN_BUDGET, true);
     var pollMs = countOption(options.pollMs, DEFAULT_POLL_MS, false);
     var cancelTimeoutMs = countOption(options.cancelTimeoutMs, DEFAULT_CANCEL_TIMEOUT_MS, true);
@@ -400,6 +425,9 @@
         usage: task.usage ? clone(task.usage) : null,
         cache: task.cache ? clone(task.cache) : null,
         turns: task.turns || 0,
+        timeBudgetMs: task.timeBudgetMs > 0 ? task.timeBudgetMs : 0,
+        timeoutTriggered: task.timeoutTriggered === true,
+        timedOut: taskTimedOut(task),
         tokenBudget: budget.tokenBudget,
         tokensUsed: budget.tokensUsed,
         tokensRemaining: budget.tokensRemaining,
@@ -408,6 +436,12 @@
         hasResult: taskHasResult(task),
         ok: task.state === 'done'
       };
+    }
+
+    function taskTimedOut(task) {
+      if (!task) return false;
+      return task.timedOut === true || task.timeoutTriggered === true ||
+        !!(task.error && task.error.reason === 'timeout');
     }
 
     function emitTaskUpdate(task, eventName) {
@@ -447,6 +481,9 @@
         usage: task.usage ? clone(task.usage) : null,
         cache: task.cache ? clone(task.cache) : null,
         turns: task.turns || 0,
+        timeBudgetMs: task.timeBudgetMs > 0 ? task.timeBudgetMs : 0,
+        timeoutTriggered: task.timeoutTriggered === true,
+        timedOut: taskTimedOut(task),
         tokenBudget: budget.tokenBudget,
         tokensUsed: budget.tokensUsed,
         tokensRemaining: budget.tokensRemaining,
@@ -479,20 +516,25 @@
     }
 
     function armTimeBudget(task) {
-      if (disposed || !(timeBudgetMs > 0)) return;
+      if (disposed || !task) return;
+      var budget = Number(task.timeBudgetMs);
+      if (!(isFinite(budget) && budget > 0)) return;
+      clearTaskTimer(task);
       task.timeoutTimer = setTimeout(function () {
         task.timeoutTimer = null;
         handleTimeout(task);
-      }, timeBudgetMs);
+      }, budget);
     }
 
     function handleTimeout(task) {
       if (disposed || !task || task.finalized || isTerminalState(task.state)) return;
       task.timeoutTriggered = true;
-      var err = mkError('ETIMEOUT', '子代理超过时间预算（' + timeBudgetMs + 'ms）', {
+      task.timedOut = true;
+      var budget = Number(task.timeBudgetMs) > 0 ? Number(task.timeBudgetMs) : timeBudgetMs;
+      var err = mkError('ETIMEOUT', '子代理超过用户设置的时间上限（' + budget + 'ms）', {
         reason: 'timeout',
         timedOut: true,
-        budgetMs: timeBudgetMs
+        budgetMs: budget
       });
       try {
         if (typeof service.stop === 'function') service.stop(task.sessionId);
@@ -579,6 +621,9 @@
         lastRunDurationMs: taskLastRunDurationMs(task),
         totalDurationMs: taskTotalDurationMs(task),
         turns: task.turns || 0,
+        timeBudgetMs: task.timeBudgetMs > 0 ? task.timeBudgetMs : 0,
+        timeoutTriggered: task.timeoutTriggered === true,
+        timedOut: taskTimedOut(task),
         tokenBudget: budget.tokenBudget,
         tokensUsed: budget.tokensUsed,
         tokensRemaining: budget.tokensRemaining,
@@ -596,6 +641,28 @@
       }
     }
 
+    /*
+     * 子代理以非 done 结束（超时/取消/token 预算/自然失败）后：
+     * - 清掉该子会话待处理的收件箱通知与排队消息，避免迟到通知再次唤醒；
+     * - 标记 stopped：service 的 inbox 调度只允许显式 agent-message 唤醒它，
+     *   纯 job/队友完成通知不再自动启动 run；
+     * - 新一轮 run（用户/队长显式消息）开始时由 handleRunStart 清除 stopped。
+     */
+    function stopChildRuntime(task, state) {
+      var sid = task && task.sessionId;
+      if (!sid || !service) return;
+      var reason = state === 'cancelled' ? 'subagent_cancelled' : 'subagent_stopped';
+      try {
+        if (typeof service.clearInboxSession === 'function') service.clearInboxSession(sid, reason);
+      } catch (_eInbox) {}
+      try {
+        if (typeof service.clearSessionQueue === 'function') service.clearSessionQueue(sid, reason);
+      } catch (_eQueue) {}
+      try {
+        if (typeof service.markSubagentStopped === 'function') service.markSubagentStopped(sid, true);
+      } catch (_eStopped) {}
+    }
+
     function finalizeTask(task, info) {
       if (!task || task.finalized) return Promise.resolve(false);
       info = info || {};
@@ -610,6 +677,7 @@
       if (summary === undefined) summary = truncateText(info.finalText || '', resultSummaryMaxChars);
       task.resultSummary = summary || '';
       task.error = info.error ? snapshotError(info.error) : null;
+      if (state !== 'done') task.timedOut = taskTimedOut(task);
       if (info.usage !== undefined) task.usage = info.usage ? clone(info.usage) : null;
       if (info.cache !== undefined) task.cache = info.cache ? clone(info.cache) : null;
       task.finishedAtMs = Date.now();
@@ -629,6 +697,9 @@
         work = Promise.resolve()
           .then(function () { return updateChildMeta(task); })
           .catch(function () {})
+          .then(function () {
+            if (state !== 'done') stopChildRuntime(task, state);
+          })
           .then(function () { if (!disposed) return callNotifyFinished(task); })
           .catch(function () {});
       }
@@ -749,6 +820,18 @@
         }
       }
 
+      /*
+       * 父会话生效的 subagentTimeLimitMs 作为本次子任务的 timeBudgetMs：
+       * - 会话设置 > 0 优先；
+       * - 无会话设置（或为 0=不限）时退回 manager 显式 options.timeBudgetMs（测试/兜底）；
+       * - inheritTimeLimit 决定子代理会话是否把该上限与继承标记复制给自己的再派生子代理，
+       *   供嵌套时使用；不影响本子任务自身的时间上限。
+       */
+      var parentMeta = isPlainObject(parentSession.meta) ? parentSession.meta : {};
+      var parentTimeLimitMs = readSessionTimeLimit(parentMeta);
+      var parentInheritTimeLimit = parentMeta.subagentInheritTimeLimit === true;
+      var effectiveTimeBudgetMs = parentTimeLimitMs > 0 ? parentTimeLimitMs : timeBudgetMs;
+
       var jobId = typeof AG.uid === 'function' ? AG.uid('subjob') : ('subjob_' + Date.now());
       var agentId = typeof AG.uid === 'function' ? AG.uid('sub') : ('sub_' + Date.now());
       var createdAtMs = Date.now();
@@ -785,7 +868,10 @@
         timeoutTimer: null,
         waiters: [],
         finishInFlight: false,
-        lastStartedRunId: null
+        lastStartedRunId: null,
+        timeBudgetMs: effectiveTimeBudgetMs,
+        timeoutTriggered: false,
+        timedOut: false
       };
       var initialSubMeta = {
         mode: mode,
@@ -798,7 +884,11 @@
         createdAt: createdAt,
         state: 'queued'
       };
-      var childMeta = { subagent: initialSubMeta };
+      var childMeta = {
+        subagent: initialSubMeta,
+        subagentTimeLimitMs: parentInheritTimeLimit ? parentTimeLimitMs : 0,
+        subagentInheritTimeLimit: parentInheritTimeLimit === true
+      };
       var childInput = {
         parentSessionId: parentSessionId,
         title: title,
@@ -842,6 +932,9 @@
             title: title,
             brief: brief,
             depth: task.depth,
+            timeBudgetMs: task.timeBudgetMs || 0,
+            timeoutTriggered: false,
+            timedOut: false,
             createdAt: createdAt
           }
         });
@@ -927,6 +1020,12 @@
       var runId = payload.runId !== undefined && payload.runId !== null ? String(payload.runId) : '';
       if (!task) return;
       if (task.finishInFlight) return;
+      // 新一轮 run 真正开始（用户/队长显式消息或续聊）后，清除 stopped 标记。
+      try {
+        if (typeof service.markSubagentStopped === 'function') {
+          service.markSubagentStopped(task.sessionId, false);
+        }
+      } catch (_eUnstop) {}
       if (task.finalized || isTerminalState(task.state)) {
         // 用户直接进入已结束队友的对话并发消息时，在 run 真正开始时恢复任务（新一轮 run）。
         if (runId && task.lastStartedRunId === runId) return;
@@ -965,6 +1064,9 @@
             turns: task.turns,
             lastRunDurationMs: taskLastRunDurationMs(task),
             totalDurationMs: taskTotalDurationMs(task),
+            timeBudgetMs: task.timeBudgetMs > 0 ? task.timeBudgetMs : 0,
+            timeoutTriggered: task.timeoutTriggered === true,
+            timedOut: taskTimedOut(task),
             tokenBudget: runBudgetInfo.tokenBudget,
             tokensUsed: runBudgetInfo.tokensUsed,
             tokensRemaining: runBudgetInfo.tokensRemaining,
@@ -1345,6 +1447,7 @@
         lastRunDurationMs: task.lastRunDurationMs,
         currentRunStartedAtMs: task.currentRunStartedAtMs,
         timeoutTriggered: task.timeoutTriggered,
+        timedOut: task.timedOut,
         finishInFlight: task.finishInFlight,
         finalizePromise: task.finalizePromise,
         pendingTurns: task.pendingTurns,
@@ -1372,6 +1475,7 @@
       task.lastRunDurationMs = 0;
       task.currentRunStartedAtMs = null;
       task.timeoutTriggered = false;
+      task.timedOut = false;
       task.finishInFlight = false;
       task.finalizePromise = null;
       task.pendingTurns = 0;
@@ -1701,7 +1805,13 @@
           waiters: [],
           finishInFlight: false,
           lastStartedRunId: null,
-          timeoutTriggered: false,
+          timeoutTriggered: meta.timeoutTriggered === true,
+          timedOut: meta.timedOut === true ||
+            (meta.error && meta.error.reason === 'timeout') || false,
+          timeBudgetMs: (typeof meta.timeBudgetMs === 'number' && isFinite(meta.timeBudgetMs) &&
+            meta.timeBudgetMs >= 0 && Math.floor(meta.timeBudgetMs) === meta.timeBudgetMs)
+            ? meta.timeBudgetMs
+            : readSessionTimeLimit(session.meta),
           ok: state === 'done',
           finalizePromise: null
         };
@@ -1735,6 +1845,9 @@
                   lastRunDurationMs: taskLastRunDurationMs(task),
                   totalDurationMs: taskTotalDurationMs(task),
                   turns: task.turns || 0,
+                  timeBudgetMs: task.timeBudgetMs > 0 ? task.timeBudgetMs : 0,
+                  timeoutTriggered: task.timeoutTriggered === true,
+                  timedOut: taskTimedOut(task),
                   tokenBudget: hydratedBudget.tokenBudget,
                   tokensUsed: hydratedBudget.tokensUsed,
                   tokensRemaining: hydratedBudget.tokensRemaining,
@@ -1760,7 +1873,14 @@
       offFns = [];
       var ids = Object.keys(tasksById);
       for (var j = 0; j < ids.length; j++) {
-        clearTaskTimer(tasksById[ids[j]]);
+        var disposedTask = tasksById[ids[j]];
+        clearTaskTimer(disposedTask);
+        try {
+          if (disposedTask && disposedTask.sessionId && service &&
+              typeof service.markSubagentStopped === 'function') {
+            service.markSubagentStopped(disposedTask.sessionId, false);
+          }
+        } catch (_eStoppedDispose) {}
       }
       /* 不自动取消已运行子代理：由 lead/boot 决定。 */
     }
@@ -1802,12 +1922,27 @@
         delete tasksById[jobId];
         if (task.sessionId !== undefined && task.sessionId !== null) {
           delete tasksBySession[String(task.sessionId)];
+          try {
+            if (service && typeof service.markSubagentStopped === 'function') {
+              service.markSubagentStopped(task.sessionId, false);
+            }
+          } catch (_eStoppedDiscardTask) {}
         }
         result.removed.push(jobId);
       }
       for (var s = 0; s < list.length; s++) {
         if (list[s] === undefined || list[s] === null) continue;
-        var key = String(list[s]);
+        var discardKey = String(list[s]);
+        if (!discardKey) continue;
+        try {
+          if (service && typeof service.markSubagentStopped === 'function') {
+            service.markSubagentStopped(discardKey, false);
+          }
+        } catch (_eStoppedDiscard) {}
+      }
+      for (var s2 = 0; s2 < list.length; s2++) {
+        if (list[s2] === undefined || list[s2] === null) continue;
+        var key = String(list[s2]);
         if (!key) continue;
         if (Object.prototype.hasOwnProperty.call(inboxCounts, key)) {
           delete inboxCounts[key];

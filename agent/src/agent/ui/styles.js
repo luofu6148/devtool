@@ -232,6 +232,7 @@
   color: var(--ag-muted);
 }
 .ag-dev-badge:focus-visible { outline: 2px solid rgba(79, 140, 255, 0.75); outline-offset: 1px; }
+.ag-dev-badge:disabled { opacity: 0.78; cursor: default; }
 .ag-sub-summary {
   flex: 1 1 0%;
   min-width: 0;
@@ -1633,6 +1634,13 @@
 .ag-session-control .ag-scope-banner { margin-bottom: 4px; }
 .ag-session-block { gap: 6px; }
 .ag-session-block .ag-settings-msg { margin-bottom: 2px; }
+.ag-subagent-exec-current,
+.ag-subagent-exec-values { font-size: 11.5px; line-height: 1.55; color: var(--ag-text); overflow-wrap: anywhere; }
+.ag-subagent-time-custom-wrap { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ag-subagent-time-custom-wrap[hidden] { display: none; }
+.ag-subagent-time-custom { width: 100%; min-width: 0; }
+.ag-check-field.ag-check-danger { color: #ffb3bb; }
+.ag-check-field.ag-check-danger input { accent-color: #ff5d6c; }
 .ag-task-objective {
   font-size: 13px;
   line-height: 1.6;

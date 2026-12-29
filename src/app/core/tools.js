@@ -438,6 +438,7 @@
         sessionId: sessionId,
         depth: depth,
         signal: signal,
+        topEvalAllowed: c.topEvalAllowed === true,
         spaceId: (typeof c.spaceId === 'string' && c.spaceId) ? c.spaceId : undefined,
         workspaceRoot: (typeof c.workspaceRoot === 'string' && c.workspaceRoot) ? c.workspaceRoot : undefined,
         workspaceGrants: Array.isArray(c.workspaceGrants) ? c.workspaceGrants : []

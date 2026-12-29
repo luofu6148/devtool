@@ -75,7 +75,7 @@
       if (typeof id !== 'string' || !id) throw AG.makeError(AG.ERR.EINVAL, '工具 id 必须是非空字符串');
       var c = {};
       if (ctx && typeof ctx === 'object') {
-        ['sessionId', 'agentId', 'depth', 'actor', 'origin', 'signal', 'requestId', 'runId', 'callId', 'jobId', 'background', 'spaceId', 'workspaceRoot', 'workspaceGrants'].forEach(function (k) {
+        ['sessionId', 'agentId', 'depth', 'actor', 'origin', 'signal', 'requestId', 'runId', 'callId', 'jobId', 'background', 'spaceId', 'workspaceRoot', 'workspaceGrants', 'topEvalAllowed'].forEach(function (k) {
           if (ctx[k] !== undefined) c[k] = ctx[k];
         });
       }

@@ -5,7 +5,10 @@
    * 宿主顶层执行（开发者模式，按需）。
    * 与开发工具编辑器的“顶层执行”使用同一个 window.top 目标；
    * 默认不向模型展示；只有用户在当前会话开启开发者模式（session.meta.developerMode）
-   * 后才会进入该会话每轮 run 的工具/执行白名单；其他会话互不影响，子代理始终禁用。
+   * 后才会进入该会话每轮 run 的工具/执行白名单；其他会话互不影响。
+   * 子代理/队友默认不继承，仅当队长会话开启开发者模式且允许子代理继承
+   * （session.meta.subagentInheritDeveloperMode）时，当前 run 白名单才包含它；
+   * 执行前仍复核有效状态，并受审批/审计/审计策略约束。
    * 它不是 sandbox：脚本拥有宿主页 origin 的完整权限，跨 origin 的其他标签仍受同源策略限制。
    */
 
@@ -16,7 +19,8 @@
 
   var DESCRIPTION = [
     '在宿主页顶层 window 执行一段 JavaScript（与开发工具编辑器的顶层执行同一目标）。',
-    '只有用户在当前会话的信息条芯片或会话控制里开启“开发者模式”（会话级持久化，仅影响当前会话）后，此工具才会进入当前会话 run 的工具/执行白名单；未开启时不可用，不要假装执行；其他会话互不影响，子代理始终禁用且不继承，队友同样禁用。',
+    '只有用户在当前会话的信息条芯片或会话控制里开启“开发者模式”（会话级持久化，仅影响当前会话）后，此工具才会进入当前会话 run 的工具/执行白名单；未开启时不可用，不要假装执行；其他会话互不影响。',
+    '子代理/队友默认不继承，仅当队长会话开启开发者模式且允许子代理继承（会话控制里的“允许子代理继承”开关）时，当前 run 白名单才包含此工具；继承开启时子代理可执行，仍受审批/审计/审计策略约束；未继承时不要尝试绕过。',
     '若用户不再需要，提醒用户在“当前会话”的信息条芯片或会话控制里关闭开发者模式（开关只由用户控制，AI 不要自行关闭）。',
     '脚本可直接读取/修改当前宿主页的 DOM、localStorage、IndexedDB 和同源 iframe；',
     '不能跨 origin 访问其他浏览器标签或窗口；它不是 sandbox，拥有宿主页 origin 的完整权限，',
@@ -161,11 +165,9 @@
         description: DESCRIPTION,
         input: schema(),
       run: function (args, ctx) {
-          if (ctx && (ctx.origin === 'subagent' || (typeof ctx.depth === 'number' && ctx.depth > 0))) {
-            throw AG.makeError(AG.ERR.EINVAL, '子代理不能使用宿主顶层执行', { reason: 'subagent_forbidden' });
-          }
           /*
-           * 只认当前 run 的白名单（ctx.topEvalAllowed 由 loop 按会话有效状态生成）。
+           * 只认当前 run 的白名单（ctx.topEvalAllowed 由 loop 按会话有效状态生成；
+           * 子代理默认不继承，仅队长开启开发者模式且允许继承时为 true）。
            * 即使有人绕过模型工具列表直接调用该原生工具，没有白名单也必须拒绝。
            */
           var runAllowed = !!(ctx && ctx.topEvalAllowed === true) ||

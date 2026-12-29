@@ -31,7 +31,32 @@
 
   var PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; " +
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
-    "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'";
+    "frame-src 'none'; object-src 'none'; base-uri about:; form-action 'none'; worker-src 'none'; " +
+    "navigate-to 'none'";
+
+  /* 沙箱文档统一加固：去掉非 stylesheet/icon 的 link、meta refresh、base、ping/formaction；
+   * 不改 <script> 里的字符串。 */
+  function hardenHtml(html) {
+    var s = String(html == null ? '' : html);
+    var keep = [];
+    s = s.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, function (m) {
+      keep.push(m);
+      return '<!--DT_HD_' + (keep.length - 1) + '-->';
+    });
+    s = s.replace(/<link\b[^>]*>/gi, function (tag) {
+      var m = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      var rel = m ? (m[1] || m[2] || m[3] || '') : '';
+      return /\bstylesheet\b|icon/i.test(rel) ? tag : '';
+    });
+    s = s.replace(/<meta\b[^>]*>/gi, function (tag) {
+      return /\bhttp-equiv\s*=\s*["']?refresh/i.test(tag) ? '' : tag;
+    });
+    s = s.replace(/\s(?:ping|formaction)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    s = s.replace(/<base\b[^>]*>/gi, '');
+    return s.replace(/<!--DT_HD_(\d+)-->/g, function (m, i) {
+      return keep[Number(i)] || '';
+    });
+  }
 
   function makeError(code, message, extra) {
     var c = code == null ? ERR.EIO : String(code);
@@ -157,12 +182,123 @@
     return !!v && typeof v === 'object' && !Array.isArray(v);
   }
 
+  /* 共用网络/导航守卫；会被 toString 注入 iframe，必须自包含。 */
+  function dtPreviewNetGuard(tok) {
+    try { if (window.__dtNetGuard === 1) return; } catch (e0) {}
+    try { Object.defineProperty(window, '__dtNetGuard', { value: 1, writable: false, configurable: false, enumerable: false }); } catch (e1) {}
+    var token = (typeof tok === 'string') ? tok : '';
+    var names = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel'];
+    for (var i = 0; i < names.length; i++) {
+      (function (n) {
+        try { Object.defineProperty(window, n, { value: undefined, writable: false, configurable: false, enumerable: false }); return; } catch (e2) {}
+        try { delete window[n]; } catch (e3) {}
+        try { window[n] = undefined; } catch (e4) {}
+      })(names[i]);
+    }
+    try {
+      var navMsg = function () {
+        try { parent.postMessage({ __dtNav: 1, token: token }, '*'); } catch (e5) {}
+      };
+      window.addEventListener('beforeunload', navMsg);
+      window.addEventListener('pagehide', navMsg);
+      window.addEventListener('message', function (ev) {
+        var d = ev && ev.data;
+        if (d && d.__dtNav === 1 && d.token === token) {
+          try { parent.postMessage(d, '*'); } catch (e6) {}
+        }
+      });
+    } catch (eNav) {}
+    var guarded = null;
+    try { if (typeof WeakSet === 'function') guarded = new WeakSet(); } catch (eW) {}
+    function isGuarded(f) { try { return !!(guarded && guarded.has(f)); } catch (e) { return false; } }
+    function markGuarded(f) { try { if (guarded) guarded.add(f); } catch (e) {} }
+    function wrapSrcdoc(v) {
+      var s = String(v == null ? '' : v);
+      if (!s) return s;
+      var tag = '<' + 'script>(' + dtPreviewNetGuard.toString() + ')(' + JSON.stringify(token) + ');<' + '/script>';
+      var dm = /^\s*<!doctype\b[^>]*>/i.exec(s);
+      return dm ? s.slice(0, dm[0].length) + tag + s.slice(dm[0].length) : tag + s;
+    }
+    function isFrame(n) {
+      try { return !!(n && n.tagName && String(n.tagName).toLowerCase() === 'iframe'); } catch (e) { return false; }
+    }
+    var origSetAttr = (window.Element && Element.prototype && typeof Element.prototype.setAttribute === 'function') ? Element.prototype.setAttribute : null;
+    var origSrcdocSet = null;
+    try {
+      var IP = window.HTMLIFrameElement && HTMLIFrameElement.prototype;
+      var d = IP ? Object.getOwnPropertyDescriptor(IP, 'srcdoc') : null;
+      if (d && d.set && d.get) {
+        origSrcdocSet = d.set;
+        Object.defineProperty(IP, 'srcdoc', {
+          configurable: true,
+          enumerable: d.enumerable,
+          get: function () { return d.get.call(this); },
+          set: function (v) { origSrcdocSet.call(this, wrapSrcdoc(v)); markGuarded(this); }
+        });
+      }
+      if (origSetAttr) {
+        Element.prototype.setAttribute = function (name, value) {
+          if (String(name).toLowerCase() === 'srcdoc') { value = wrapSrcdoc(value); markGuarded(this); }
+          return origSetAttr.call(this, name, value);
+        };
+      }
+      if (window.Element && Element.prototype) {
+        var iDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+        if (iDesc && iDesc.set) {
+          Object.defineProperty(Element.prototype, 'innerHTML', {
+            configurable: true,
+            enumerable: iDesc.enumerable,
+            get: iDesc.get,
+            set: function (v) { var r = iDesc.set.call(this, v); fixTree(this); return r; }
+          });
+        }
+      }
+    } catch (ePatch) {}
+    function fixFrame(f) {
+      if (isGuarded(f)) return;
+      try {
+        var cur = f.getAttribute('srcdoc');
+        if (cur != null) {
+          var g = wrapSrcdoc(cur);
+          if (g !== cur) { if (origSetAttr) origSetAttr.call(f, 'srcdoc', g); else f.setAttribute('srcdoc', g); }
+          markGuarded(f);
+        }
+      } catch (eFix) {}
+    }
+    function fixTree(root) {
+      try {
+        if (!root) return;
+        if (isFrame(root)) fixFrame(root);
+        if (root.querySelectorAll) {
+          var list = root.querySelectorAll('iframe[srcdoc]');
+          for (var j = 0; j < list.length; j++) fixFrame(list[j]);
+        }
+      } catch (eTree) {}
+    }
+    try {
+      var MO = window.MutationObserver;
+      if (MO && document.documentElement) {
+        var mo = new MO(function (muts) {
+          for (var m = 0; m < muts.length; m++) {
+            var added = muts[m].addedNodes || [];
+            for (var k = 0; k < added.length; k++) fixTree(added[k]);
+          }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    } catch (eMO) {}
+  }
+
   /* ------------------------------------------------------------------ *
    * 导出
    * ------------------------------------------------------------------ */
 
   DT.ERR = ERR;
   DT.PREVIEW_CSP = PREVIEW_CSP;
+  DT.PREVIEW_BASE = '<base href="about:blank">';
+  DT.NAV_MSG = '检测到预览文档跳转，已中止以防止数据外带';
+  DT.hardenHtml = hardenHtml;
+  DT.dtPreviewNetGuard = dtPreviewNetGuard;
   DT.ERROR_CODES = ERR;
   DT.makeError = makeError;
   DT.isDevError = isDevError;

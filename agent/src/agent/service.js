@@ -15,6 +15,8 @@
   var DEFAULT_SUBAGENT_DIGEST_RETRY_MS = 250;
   var DEFAULT_MAX_CONSECUTIVE_WAKES = 3;
   var DEFAULT_SUBAGENT_TOKEN_BUDGET = 120000;
+  var MIN_SUBAGENT_TIME_LIMIT_MS = 1000;
+  var MAX_SUBAGENT_TIME_LIMIT_MS = 86400000;
 
   function normalizeSubagentTokenBudget(value) {
     if (value === undefined || value === null || value === '') return DEFAULT_SUBAGENT_TOKEN_BUDGET;
@@ -73,6 +75,12 @@
      */
     var pendingInbox = new Map();
     var wakeCounts = new Map();
+    /*
+     * 非 done 结束的子代理（超时/取消/token 预算/自然失败）标记为 stopped：
+     * 其收件箱只有显式 agent-message（队长/用户消息）才允许再唤醒，
+     * 纯 job/队友完成通知保留但绝不自动启动 run。
+     */
+    var stoppedSessions = new Set();
     var inboxDrainPromise = null;
     var inboxDrainRequested = false;
     var imageCache = new Map();
@@ -123,28 +131,186 @@
     var instructionsState = new Map();
     /*
      * 开发者模式是会话级持久化状态：session.meta.developerMode（布尔，缺省 false）。
-     * - 只对非归档、非子代理/队友的根/普通会话生效；
-     * - 子代理/队友始终禁用且不继承父会话状态；
+     * - 根/普通会话只能由用户开关；非归档时生效；
+     * - 子代理/队友默认不继承；仅当根会话 developerMode===true 且
+     *   meta.subagentInheritDeveloperMode===true 且根未归档时，有效值为 true
+     *   （可出现在工具列表并执行，仍受审批/审计/审计策略约束）；
      * - 写入必须经 metaPatch 合并，不能覆盖已有工作区绑定/授权等 meta 字段；
      * - 运行时可见性另由 loop 的每轮 run 白名单与 registry 执行门共同保证。
      */
     var developerModeToggledSessions = new Set();
-    function effectiveDeveloperMode(session) {
+
+    function rootDeveloperModeEnabled(session) {
       if (!session || session.archived === true) return false;
       var meta = (session.meta && typeof session.meta === 'object' && !Array.isArray(session.meta))
         ? session.meta
         : null;
-      if (!meta || meta.developerMode !== true) return false;
+      return !!(meta && meta.developerMode === true);
+    }
+
+    // 仅用于非子代理会话的同步判断；子代理必须走 resolveEffectiveDeveloperMode（异步读根会话）。
+    function effectiveDeveloperMode(session) {
+      if (!session || session.archived === true) return false;
       var identity = runIdentityFromSession(session, session.id);
       if (identity.subagent === true) return false;
-      return true;
+      return rootDeveloperModeEnabled(session);
     }
+
+    async function resolveRootSessionFor(session) {
+      if (!session) return null;
+      var sid = session.id ? String(session.id) : '';
+      var rootId = session.rootSessionId ? String(session.rootSessionId) : sid;
+      if (!rootId || rootId === sid) return session;
+      try { return await store.getSession(rootId); } catch (_eRootSession) { return null; }
+    }
+
+    async function resolveEffectiveDeveloperMode(session) {
+      if (!session || session.archived === true) return false;
+      var identity = runIdentityFromSession(session, session.id);
+      if (identity.subagent !== true) return rootDeveloperModeEnabled(session);
+      var root = await resolveRootSessionFor(session);
+      if (!root || root.archived === true) return false;
+      if (!rootDeveloperModeEnabled(root)) return false;
+      var rootMeta = (root.meta && typeof root.meta === 'object' && !Array.isArray(root.meta)) ? root.meta : null;
+      return !!(rootMeta && rootMeta.subagentInheritDeveloperMode === true);
+    }
+
+    /*
+     * 会话级子代理执行设置（根/普通会话）：
+     * - meta.subagentTimeLimitMs: 0=不限，或 1000..86400000 的整数；
+     * - meta.subagentInheritTimeLimit: 子代理是否可继承此上限用于其再派生子代理；
+     * - meta.subagentInheritDeveloperMode: 子代理是否继承队长的开发者模式/宿主顶层执行。
+     * 子代理/队友只读根会话设置（inherited:true），不能修改自身。
+     */
+    function readSubagentSettingsMeta(meta) {
+      var m = (meta && typeof meta === 'object' && !Array.isArray(meta)) ? meta : {};
+      var limit = m.subagentTimeLimitMs;
+      if (typeof limit !== 'number' || !isFinite(limit) || Math.floor(limit) !== limit ||
+          limit < MIN_SUBAGENT_TIME_LIMIT_MS || limit > MAX_SUBAGENT_TIME_LIMIT_MS) {
+        limit = 0;
+      }
+      return {
+        timeLimitMs: limit,
+        inheritTimeLimit: m.subagentInheritTimeLimit === true,
+        inheritDeveloperMode: m.subagentInheritDeveloperMode === true
+      };
+    }
+
+    async function getSubagentSettings(sessionId) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      if (!sid) throw AG.makeError(ERR.EINVAL, 'getSubagentSettings 需要 sessionId');
+      var session = await store.getSession(sid);
+      if (!session) throw AG.makeError(ERR.ENOENT, '会话不存在: ' + sid, { id: sid });
+      var identity = runIdentityFromSession(session, sid);
+      var isSubagent = identity.subagent === true;
+      if (!isSubagent) {
+        if (session.archived === true) {
+          return {
+            timeLimitMs: 0, inheritTimeLimit: false, inheritDeveloperMode: false,
+            effectiveDeveloperMode: false, isSubagent: false, inherited: false
+          };
+        }
+        var own = readSubagentSettingsMeta(session.meta);
+        return {
+          timeLimitMs: own.timeLimitMs,
+          inheritTimeLimit: own.inheritTimeLimit,
+          inheritDeveloperMode: own.inheritDeveloperMode,
+          effectiveDeveloperMode: await resolveEffectiveDeveloperMode(session),
+          isSubagent: false,
+          inherited: false
+        };
+      }
+      var root = await resolveRootSessionFor(session);
+      if (!root || root.archived === true || session.archived === true) {
+        return {
+          timeLimitMs: 0, inheritTimeLimit: false, inheritDeveloperMode: false,
+          effectiveDeveloperMode: false, isSubagent: true, inherited: true
+        };
+      }
+      var rootSettings = readSubagentSettingsMeta(root.meta);
+      var effective = rootDeveloperModeEnabled(root) && rootSettings.inheritDeveloperMode === true;
+      return {
+        timeLimitMs: rootSettings.timeLimitMs,
+        inheritTimeLimit: rootSettings.inheritTimeLimit,
+        inheritDeveloperMode: rootSettings.inheritDeveloperMode,
+        effectiveDeveloperMode: effective,
+        isSubagent: true,
+        inherited: true
+      };
+    }
+
+    function validateSubagentSettingsPatch(patch) {
+      if (!AG.isPlainObject(patch)) {
+        throw AG.makeError(ERR.EINVAL, 'setSubagentSettings 的 patch 必须是对象');
+      }
+      var allowed = { timeLimitMs: true, inheritTimeLimit: true, inheritDeveloperMode: true };
+      var keys = Object.keys(patch);
+      for (var i = 0; i < keys.length; i++) {
+        if (!allowed[keys[i]]) {
+          throw AG.makeError(ERR.EINVAL, '不支持的子代理设置字段: ' + keys[i], {
+            field: keys[i], reason: 'unknown_field'
+          });
+        }
+      }
+      var metaPatch = {};
+      if (Object.prototype.hasOwnProperty.call(patch, 'timeLimitMs')) {
+        var limit = patch.timeLimitMs;
+        if (typeof limit !== 'number' || !isFinite(limit) || Math.floor(limit) !== limit ||
+            !(limit === 0 || (limit >= MIN_SUBAGENT_TIME_LIMIT_MS && limit <= MAX_SUBAGENT_TIME_LIMIT_MS))) {
+          throw AG.makeError(ERR.EINVAL,
+            'subagentTimeLimitMs 必须是 0 或 ' + MIN_SUBAGENT_TIME_LIMIT_MS + '..' + MAX_SUBAGENT_TIME_LIMIT_MS + ' 的整数',
+            { field: 'timeLimitMs', reason: 'invalid_time_limit' });
+        }
+        metaPatch.subagentTimeLimitMs = limit;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'inheritTimeLimit')) {
+        if (typeof patch.inheritTimeLimit !== 'boolean') {
+          throw AG.makeError(ERR.EINVAL, 'inheritTimeLimit 必须是布尔值', {
+            field: 'inheritTimeLimit', reason: 'invalid_boolean'
+          });
+        }
+        metaPatch.subagentInheritTimeLimit = patch.inheritTimeLimit;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'inheritDeveloperMode')) {
+        if (typeof patch.inheritDeveloperMode !== 'boolean') {
+          throw AG.makeError(ERR.EINVAL, 'inheritDeveloperMode 必须是布尔值', {
+            field: 'inheritDeveloperMode', reason: 'invalid_boolean'
+          });
+        }
+        metaPatch.subagentInheritDeveloperMode = patch.inheritDeveloperMode;
+      }
+      return metaPatch;
+    }
+
+    async function setSubagentSettings(sessionId, patch) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      if (!sid) throw AG.makeError(ERR.EINVAL, 'setSubagentSettings 需要 sessionId');
+      var metaPatch = validateSubagentSettingsPatch(patch);
+      var session = await store.getSession(sid);
+      if (!session) throw AG.makeError(ERR.ENOENT, '会话不存在: ' + sid, { id: sid });
+      var identity = runIdentityFromSession(session, sid);
+      if (identity.subagent === true) {
+        throw AG.makeError(ERR.EINVAL, '子代理/队友会话不能修改子代理执行设置', {
+          sessionId: sid, reason: 'subagent_forbidden'
+        });
+      }
+      if (session.archived === true) {
+        throw AG.makeError(ERR.EINVAL, '归档会话不能修改子代理执行设置，请先恢复会话', {
+          sessionId: sid, reason: 'session_archived'
+        });
+      }
+      var updated = await store.updateSession(sid, { metaPatch: metaPatch });
+      emit('session:update', { sessionId: sid, session: updated, reason: 'subagent_settings' });
+      var settings = await getSubagentSettings(sid);
+      return { session: updated, settings: settings };
+    }
+
     async function getDeveloperMode(sessionId) {
       try {
         var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
         if (!sid) return false;
         var session = await store.getSession(sid);
-        return effectiveDeveloperMode(session);
+        return await resolveEffectiveDeveloperMode(session);
       } catch (_eDevModeGet) {
         return false;
       }
@@ -609,8 +775,7 @@
       var session = null;
       try { session = await store.getSession(sessionId); } catch (_eDevSession) { session = null; }
       if (!session) return null;
-      var enabled = effectiveDeveloperMode(session);
-      if (isSubagent === true) enabled = false;
+      var enabled = await resolveEffectiveDeveloperMode(session);
       var marker = AG.DEVELOPER_MODE_NOTICE_MARKER || '[开发者模式提醒]';
       var projection = null;
       try { projection = await store.getProjection(sessionId); } catch (_eDevProj) { return null; }
@@ -810,9 +975,8 @@
           }
           var teamMode = false;
           try { teamMode = await resolveTeamMode(sessionId); } catch (_eTeamMode) { teamMode = false; }
-          // 每轮 run 开始时固定当前会话的开发者模式有效状态（非归档、非子代理、meta 开启）。
-          var runDeveloperMode = effectiveDeveloperMode(sessionForRun);
-          if (runSubagent) runDeveloperMode = false;
+          // 每轮 run 开始时固定当前会话的开发者模式有效状态（根自身；或根开启且允许继承时的子代理）。
+          var runDeveloperMode = await resolveEffectiveDeveloperMode(sessionForRun);
           var systemPrompt = AG.buildSystemPrompt({
             extra: rt.systemPromptExtra,
             teamMode: teamMode,
@@ -1271,17 +1435,31 @@
       bucket.items = items.concat(bucket.items);
     }
 
+    function inboxHasAgentMessage(bucket) {
+      if (!bucket || !Array.isArray(bucket.items)) return false;
+      for (var i = 0; i < bucket.items.length; i++) {
+        if (bucket.items[i] && bucket.items[i].kind === 'agent-message') return true;
+      }
+      return false;
+    }
+
     function maybeScheduleInboxWake(sessionId, delayMs) {
       if (disposed) return;
       var sid = String(sessionId);
       var bucket = pendingInbox.get(sid);
       if (!bucket || !bucket.items.length || bucket.inflight || bucket.timer) return;
+      // 已 stopped 的子代理：只有显式 agent-message 才允许自动唤醒；纯 job/队友通知保留等待。
+      var stoppedExplicit = false;
+      if (stoppedSessions.has(sid)) {
+        if (!inboxHasAgentMessage(bucket)) return;
+        stoppedExplicit = true;
+      }
       if (activeRuns.has(sid) || compactionSessions.has(sid)) return;
       var q = queues.get(sid);
       if (q && q.length) return;
       if (activeRuns.size >= maxActiveRuns) return;
       var wakeCount = wakeCounts.get(sid) || 0;
-      if (maxConsecutiveWakes > 0 && wakeCount >= maxConsecutiveWakes) {
+      if (!stoppedExplicit && maxConsecutiveWakes > 0 && wakeCount >= maxConsecutiveWakes) {
         if (!bucket.capped) {
           bucket.capped = true;
           emitInboxWakeCapped(sid, bucket, wakeCount);
@@ -1315,14 +1493,50 @@
       }
     }
 
-    function clearInboxSession(sessionId) {
+    function clearInboxSession(sessionId, reason) {
       var sid = String(sessionId);
       var bucket = pendingInbox.get(sid);
+      var droppedItems = [];
       if (bucket) {
+        droppedItems = bucket.items ? bucket.items.slice() : [];
         clearInboxTimer(bucket);
         pendingInbox.delete(sid);
       }
       wakeCounts.delete(sid);
+      if (droppedItems.length) {
+        emitInboxDropped(sid, droppedItems, reason || 'cleared');
+      }
+      return droppedItems.length;
+    }
+
+    function markSubagentStopped(sessionId, stopped) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      if (!sid) return false;
+      if (stopped === true) stoppedSessions.add(sid);
+      else stoppedSessions.delete(sid);
+      return stoppedSessions.has(sid);
+    }
+
+    function isSubagentStopped(sessionId) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      return !!sid && stoppedSessions.has(sid);
+    }
+
+    function clearSessionQueue(sessionId, reason) {
+      var sid = String(sessionId);
+      var q = queues.get(sid);
+      if (!q || !q.length) {
+        if (q) queues.delete(sid);
+        return 0;
+      }
+      var dropped = q.splice(0, q.length);
+      queues.delete(sid);
+      emit('queue:clear', {
+        sessionId: sid,
+        reason: reason || 'clear',
+        dropped: dropped.map(function (it) { return { id: it.id, content: it.content }; })
+      });
+      return dropped.length;
     }
 
     function cancelJobNotice(sessionId, jobId) {
@@ -1448,7 +1662,9 @@
         hasResult: data.hasResult === true ||
           !!(data.resultSummary && String(data.resultSummary).trim()),
         errorCode: err && err.code ? String(err.code) : null,
-        errorReason: err && err.reason ? String(err.reason) : null
+        errorReason: err && err.reason ? String(err.reason) : null,
+        timeBudgetMs: data && data.timeBudgetMs !== undefined ? data.timeBudgetMs : null,
+        timedOut: !!(data && (data.timedOut === true || (err && err.reason === 'timeout')))
       };
     }
 
@@ -1593,6 +1809,11 @@
           if (!bucket.timer) pendingInbox.delete(sid);
           continue;
         }
+        // 已 stopped 的子代理只接受显式 agent-message 唤醒；其它通知保留但不启动 run。
+        if (stoppedSessions.has(sid) && !inboxHasAgentMessage(bucket)) {
+          clearInboxTimer(bucket);
+          continue;
+        }
         var wakeCount = wakeCounts.get(sid) || 0;
         if (maxConsecutiveWakes > 0 && wakeCount >= maxConsecutiveWakes) {
           clearInboxTimer(bucket);
@@ -1636,6 +1857,7 @@
         var handle = null;
         try {
           handle = beginRun(sid, batch.text, inboxWakeOpts(items));
+          if (stoppedSessions.has(sid)) markSubagentStopped(sid, false);
         } catch (errLaunch) {
           var eLaunch = AG.asError(errLaunch);
           bucket.inflight = false;
@@ -1823,6 +2045,13 @@
         isFinite(totalDurationRaw) && totalDurationRaw >= 0)
         ? Math.floor(totalDurationRaw)
         : null;
+      var noticeTimeBudgetRaw = Number(notice.timeBudgetMs);
+      var noticeTimeBudgetMs = (notice.timeBudgetMs !== undefined && notice.timeBudgetMs !== null &&
+        isFinite(noticeTimeBudgetRaw) && noticeTimeBudgetRaw >= 0)
+        ? Math.floor(noticeTimeBudgetRaw)
+        : 0;
+      var noticeTimedOut = notice.timedOut === true ||
+        (notice.error && typeof notice.error === 'object' && notice.error.reason === 'timeout');
       var data = {
         parentSessionId: sid,
         parentAgentId: notice.parentAgentId === undefined ? null : notice.parentAgentId,
@@ -1843,6 +2072,9 @@
         lastRunDurationMs: lastRunDurationMs,
         totalDurationMs: totalDurationMs,
         turns: turns,
+        timeBudgetMs: noticeTimeBudgetMs,
+        timeoutTriggered: notice.timeoutTriggered === true,
+        timedOut: noticeTimedOut,
         tokenBudget: tokenBudget,
         tokensUsed: tokensUsed,
         tokensRemaining: tokensRemaining,
@@ -1875,8 +2107,12 @@
       var provider = currentProvider();
       if (!provider) throw AG.makeError(ERR.EPROVIDER, '尚未配置模型 Provider：请先在设置中填写 Base URL、API Key 和模型名');
       // 用户发起的普通消息是“人回来了”的信号：重置连续 idle wake 计数，
-      // 被 wake 上限压住的 pending 通知会在本次 run 的 next-step 注入。
-      if (!(opts && opts.synthetic === true)) resetWakeCount(sessionId, 'user_message');
+      // 被 wake 上限压住的 pending 通知会在本次 run 的 next-step 注入；
+      // 同时清除 stopped 标记（用户显式消息允许重新唤醒已停止的子代理）。
+      if (!(opts && opts.synthetic === true)) {
+        resetWakeCount(sessionId, 'user_message');
+        if (stoppedSessions.has(String(sessionId))) markSubagentStopped(sessionId, false);
+      }
       if (activeRuns.has(sessionId) || compactionSessions.has(sessionId) || activeRuns.size >= maxActiveRuns) {
         return enqueueMessage(sessionId, content, opts);
       }
@@ -1886,18 +2122,12 @@
 
     function stop(sessionId) {
       var had = false;
-      var q = queues.get(sessionId);
-      if (q && q.length) {
-        var dropped = q.splice(0, q.length);
-        had = true;
-        emit('queue:clear', { sessionId: sessionId, reason: 'stop', dropped: dropped.map(function (it) { return { id: it.id, content: it.content }; }) });
-      }
+      if (clearSessionQueue(sessionId, 'stop') > 0) had = true;
       var handle = activeRuns.get(sessionId);
       if (handle) {
         had = true;
         try { handle.controller.abort(); } catch (_e) {}
       }
-      if (q && q.length === 0) queues.delete(sessionId);
       return had;
     }
 
@@ -1996,7 +2226,10 @@
       if (patch.archived === true) {
         archivePatch = Object.assign({}, patch, {
           metaPatch: Object.assign({}, AG.isPlainObject(patch.metaPatch) ? patch.metaPatch : {}, {
-            developerMode: false
+            developerMode: false,
+            subagentTimeLimitMs: 0,
+            subagentInheritTimeLimit: false,
+            subagentInheritDeveloperMode: false
           })
         });
       }
@@ -2019,7 +2252,14 @@
           var childId = descendants[ai];
           try {
             var childPatch = { archived: patch.archived };
-            if (patch.archived === true) childPatch.metaPatch = { developerMode: false };
+            if (patch.archived === true) {
+              childPatch.metaPatch = {
+                developerMode: false,
+                subagentTimeLimitMs: 0,
+                subagentInheritTimeLimit: false,
+                subagentInheritDeveloperMode: false
+              };
+            }
             var child = await store.updateSession(childId, childPatch);
             emit('session:update', { sessionId: childId, session: child, reason: 'archive_cascade' });
           } catch (_eArchiveChild) {}
@@ -2066,7 +2306,8 @@
         stop(sessionId);
       }
       queues.delete(sessionId);
-      clearInboxSession(sessionId);
+      clearInboxSession(sessionId, 'session_deleted');
+      stoppedSessions.delete(String(sessionId));
       instructionsState.delete(sessionId);
       developerModeToggledSessions.delete(sessionId);
     }
@@ -2119,6 +2360,7 @@
       pendingInbox.forEach(function (bucket) { clearInboxTimer(bucket); });
       pendingInbox.clear();
       wakeCounts.clear();
+      stoppedSessions.clear();
       inboxDrainRequested = false;
     }
 
@@ -2149,8 +2391,7 @@
         contextSession = await store.getSession(sessionId);
         contextSubagent = runIdentityFromSession(contextSession, sessionId).subagent;
       } catch (_eContextSession) { contextSubagent = false; contextSession = null; }
-      var contextDeveloperMode = effectiveDeveloperMode(contextSession);
-      if (contextSubagent) contextDeveloperMode = false;
+      var contextDeveloperMode = await resolveEffectiveDeveloperMode(contextSession);
       var systemPrompt = AG.buildSystemPrompt({
         extra: runtime.systemPromptExtra,
         teamMode: contextTeamMode,
@@ -2488,8 +2729,7 @@
         var compactSession = null;
         try { compactSession = await store.getSession(sessionId); } catch (_eCompactSession) { compactSession = null; }
         var compactIdentity = runIdentityFromSession(compactSession, sessionId);
-        var compactDeveloperMode = effectiveDeveloperMode(compactSession);
-        if (compactIdentity.subagent) compactDeveloperMode = false;
+        var compactDeveloperMode = await resolveEffectiveDeveloperMode(compactSession);
         var compactSystemPrompt = AG.buildSystemPrompt({
           extra: runtime.systemPromptExtra,
           teamMode: compactTeamMode,
@@ -2555,12 +2795,18 @@
       getRuntime: getRuntime,
       setSubagentTokenBudget: setSubagentTokenBudget,
       getSubagentTokenBudget: getSubagentTokenBudget,
+      getSubagentSettings: getSubagentSettings,
+      setSubagentSettings: setSubagentSettings,
       sendMessage: sendMessage,
       stop: stop,
       stopAll: stopAll,
       removeQueued: removeQueued,
       getQueue: getQueueInfo,
       getInbox: getInbox,
+      clearInboxSession: clearInboxSession,
+      clearSessionQueue: clearSessionQueue,
+      markSubagentStopped: markSubagentStopped,
+      isSubagentStopped: isSubagentStopped,
       getActiveRun: getActiveRun,
       isActive: isActive,
       createSession: createSession,

@@ -1264,6 +1264,23 @@ test('tools: 注册/只读/写审批/审计/参数校验/错误码/ctx', async (
   assert.equal(a.tool, 'echo');
 });
 
+test('tools: runCtx 透传 topEvalAllowed（开发者模式顶层执行门）', async () => {
+  const DT = loadCore();
+  const ap = new DT.Approval();
+  ap.setHandler(async () => ({ approved: true, reason: 'ok' }));
+  const tools = new DT.Tools({ approval: ap, audit: () => {} });
+  tools.register({
+    id: 't', title: 'top', risk: 'advanced', input: {},
+    run: (args, ctx) => ({ allowed: ctx.topEvalAllowed === true })
+  });
+  const yes = await tools.call('t', {}, { topEvalAllowed: true });
+  assert.equal(yes.allowed, true);
+  const no = await tools.call('t', {}, {});
+  assert.equal(no.allowed, false);
+  const no2 = await tools.call('t', {}, { topEvalAllowed: 'yes' });
+  assert.equal(no2.allowed, false);
+});
+
 /* ================================================================== *
  * 15. registerWorkspaceTools
  * ================================================================== */

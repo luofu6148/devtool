@@ -299,19 +299,19 @@ test('headless 预览归属：其他会话不能读取别人的控制台；重�
 test('v2.0 增量工具：delete/move/data.diagnostics 不影响第一批 20 个；可按需加入顶层执行', async () => {
   const { AG, registry, calls } = setup();
   assert.equal(AG.AGENT_FIRST_BATCH_IDS.length, 20);
-  assert.equal(AG.AGENT_EXTRA_TOOL_DEFS.length, 23);
+  assert.equal(AG.AGENT_EXTRA_TOOL_DEFS.length, 24);
   assert.deepEqual(Array.from(AG.AGENT_EXTRA_TOOL_DEFS.map((d) => d.id)),
     ['workspace.delete', 'workspace.move', 'workspace.snapshot.create', 'workspace.snapshot.list',
       'workspace.snapshot.read', 'workspace.snapshot.restoreFile', 'workspace.snapshot.delete',
       'workspace.snapshot.deleteMany', 'data.diagnostics', 'job.list', 'job.output', 'job.kill',
-      'subagent.spawn', 'subagent.fork', 'send_message', 'subagent.list', 'subagent.wait',
+      'subagent.spawn', 'subagent.fork', 'send_message', 'subagent.list', 'subagent.wait', 'subagent.stop',
       'team.task.create', 'team.task.list', 'team.task.get', 'team.task.update', 'preview.show', 'screenshot.html']);
 
   const extra = AG.createToolRegistry({
     host: { activeWorkspaceId: () => 'default', callTool: async (id, args) => { calls.push({ id, args }); return { ok: true }; } },
     defs: AG.AGENT_TOOL_DEFS.concat(AG.AGENT_EXTRA_TOOL_DEFS)
   });
-  assert.equal(extra.listModelTools().length, 43);
+  assert.equal(extra.listModelTools().length, 44);
   assert.ok(extra.resolve('workspace_delete'));
   assert.equal(extra.resolve('workspace_snapshot_deleteMany').risk, 'danger');
   assert.equal(extra.resolve('workspace.delete').risk, 'danger');
@@ -325,6 +325,7 @@ test('v2.0 增量工具：delete/move/data.diagnostics 不影响第一批 20 个
   assert.equal(extra.resolve('send_message').risk, 'read');
   assert.equal(extra.resolve('subagent_list').risk, 'read');
   assert.equal(extra.resolve('subagent_wait').risk, 'read');
+  assert.equal(extra.resolve('subagent_stop').risk, 'write');
   assert.equal(extra.resolve('team_task_create').risk, 'write');
   assert.equal(extra.resolve('team_task_list').risk, 'read');
   assert.equal(extra.resolve('team_task_get').risk, 'read');
@@ -334,13 +335,13 @@ test('v2.0 增量工具：delete/move/data.diagnostics 不影响第一批 20 个
   // 顶层执行是动态的：只有显式 add 后才出现在模型工具列表；remove 后消失。
   const before = extra.toolsHash;
   extra.add(AG.createTopLevelCatalogDef());
-  assert.equal(extra.listModelTools().length, 44);
+  assert.equal(extra.listModelTools().length, 45);
   assert.ok(extra.resolve('runtime.topEval'));
   assert.equal(extra.resolve('runtime.topEval').risk, 'advanced');
   assert.notEqual(extra.toolsHash, before);
   // 顶层执行实际运行由 top-level 测试/浏览器验证；这里只验证动态注册。
   assert.equal(extra.remove('runtime.topEval'), true);
-  assert.equal(extra.listModelTools().length, 43);
+  assert.equal(extra.listModelTools().length, 44);
   assert.equal(extra.resolve('runtime.topEval'), null);
 });
 
@@ -447,7 +448,7 @@ test('workspace 写锁：同一工作区并发写入按队列串行（同 run �
   assert.equal(maxActive, 1, '同一工作区写入不能同时执行');
 });
 
-test('子代理限制：ask_user / runtime.topEval / subagent_spawn / subagent_fork 在子代理上下文被拒绝', async () => {
+test('子代理限制：ask_user / subagent_spawn / subagent_fork 在子代理上下文被拒绝；runtime.topEval 走白名单门', async () => {
   const { AG, host, calls } = setup();
   const registry = AG.createToolRegistry({
     host,
@@ -457,7 +458,6 @@ test('子代理限制：ask_user / runtime.topEval / subagent_spawn / subagent_f
   const ctx = { sessionId: 's1', agentId: 'sub_1', depth: 1, origin: 'subagent', actor: 'agent' };
   for (const [name, args] of [
     ['ask_user', { questions: [{ question: 'x' }] }],
-    ['runtime_topEval', { code: '1' }],
     ['subagent_spawn', { brief: 'x' }],
     ['subagent_fork', { brief: 'x' }],
   ]) {
@@ -466,7 +466,17 @@ test('子代理限制：ask_user / runtime.topEval / subagent_spawn / subagent_f
     assert.equal(r.error.code, 'EINVAL');
     assert.equal(r.error.reason, 'subagent_forbidden');
   }
+  // runtime.topEval 不再按子代理身份固定拒绝：默认无当前 run 白名单时 EAPPROVAL；
+  // 队长开启开发者模式且允许继承（loop 生成 ctx.topEvalAllowed=true）时可执行。
+  const denied = await registry.call('runtime_topEval', { code: '1' }, ctx);
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, 'EAPPROVAL');
+  assert.equal(denied.error.reason, 'developer_mode_required');
   assert.equal(calls.length, 0);
+  const allowed = await registry.call('runtime_topEval', { code: '1' }, { ...ctx, topEvalAllowed: true });
+  assert.equal(allowed.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 'runtime.topEval');
 });
 
 test('A2.5 concurrencySafe：只读白名单进入 registry 标记；写/预览/消息/等待类不并发', () => {

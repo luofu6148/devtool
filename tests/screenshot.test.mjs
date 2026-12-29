@@ -44,6 +44,9 @@ function loadScreenshot(extra = {}) {
     ...(extra.DT || {})
   };
   vm.createContext(sandbox);
+  const baseErr = sandbox.DT.ERR;
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/app/core/util.js'), 'utf8'), sandbox, { filename: 'core/util.js' });
+  sandbox.DT.ERR = Object.assign({}, sandbox.DT.ERR, baseErr);
   vm.runInContext(fs.readFileSync(SCREENSHOT_JS, 'utf8'), sandbox, { filename: 'ui/screenshot.js' });
   return { DT: sandbox.DT, sandbox };
 }

@@ -36,8 +36,12 @@ function makeFakeService() {
     notifyFinished: [],
     notifyAgent: [],
     getContext: [],
+    clearInbox: [],
+    clearQueue: [],
+    markStopped: [],
     emits: []
   };
+  const stoppedSet = new Set();
   const behavior = {
     forceQueue: false,
     sendMessageError: null,
@@ -118,6 +122,23 @@ function makeFakeService() {
         return behavior.notifyAgentResult;
       }
       return { ok: true };
+    },
+    clearInboxSession(sessionId, reason) {
+      calls.clearInbox.push({ sessionId, reason });
+      return 0;
+    },
+    clearSessionQueue(sessionId, reason) {
+      calls.clearQueue.push({ sessionId, reason });
+      return 0;
+    },
+    markSubagentStopped(sessionId, stopped) {
+      calls.markStopped.push({ sessionId, stopped: stopped === true });
+      if (stopped === true) stoppedSet.add(String(sessionId));
+      else stoppedSet.delete(String(sessionId));
+      return stoppedSet.has(String(sessionId));
+    },
+    isSubagentStopped(sessionId) {
+      return stoppedSet.has(String(sessionId));
     }
   };
   return service;
@@ -1103,6 +1124,14 @@ test('预算: timeBudget 超时停止并通知一次；晚到的 run:finish 不�
   assert.equal(task.state, 'error');
   assert.equal(task.error.reason, 'timeout');
   assert.ok(notice.text.includes('timeout'));
+  assert.match(notice.error.message, /超过用户设置的时间上限/);
+  assert.equal(task.timeBudgetMs, 30);
+  assert.equal(task.timeoutTriggered, true);
+  assert.equal(task.timedOut, true);
+  // 非 done 收尾：清子会话收件箱/队列并标记 stopped。
+  assert.ok(env.service.calls.clearInbox.some((c) => c.sessionId === a.sessionId));
+  assert.ok(env.service.calls.clearQueue.some((c) => c.sessionId === a.sessionId));
+  assert.ok(env.service.calls.markStopped.some((c) => c.sessionId === a.sessionId && c.stopped === true));
 
   env.service.emit('run:finish', {
     sessionId: a.sessionId,
@@ -1675,4 +1704,102 @@ test('discardSessions: 删除会话树时移除内存任务/owner 并抑制后�
   assert.ok(env.manager.getTask(b.jobId));
   assert.equal(env.manager.listTasks(other.id).length, 1);
   assert.equal(env.service.calls.stop.includes(b.sessionId), false);
+});
+
+
+test('时间上限: 默认不设超时；会话设置优先；子代理 meta 按 inheritTimeLimit 复制供嵌套', async (t) => {
+  const { AG } = loadAgent(FILES);
+  const store = AG.createSessionStore({ backend: 'memory' });
+  await store.open();
+  const service = makeFakeService();
+  // 不传 options.timeBudgetMs：默认 0（不限）。
+  const manager = AG.createSubagentManager({
+    store,
+    service,
+    tokenBudget: 1000000,
+    cancelTimeoutMs: 50,
+    maxChildrenPerParent: 3
+  });
+  t.after(() => manager.dispose());
+  const root = await store.createSession({ title: '默认不超时根' });
+  const a = await manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '慢任务' });
+  assert.equal(manager.getTask(a.jobId).timeBudgetMs, 0);
+  assert.equal(manager.getTask(a.jobId).timeoutTriggered, false);
+  assert.equal(manager.getTask(a.jobId).timedOut, false);
+  assert.equal((await store.getSession(a.sessionId)).meta.subagentTimeLimitMs, 0);
+  await sleep(60);
+  assert.equal(manager.getTask(a.jobId).state, 'running', '默认不设超时，不应到点自动失败');
+
+  // 显式 options.timeBudgetMs 0=不限；>0 才 arm（沿用显式测试值）。
+  const env = await setup({ timeBudgetMs: 25 }, { forceQueue: true });
+  t.after(() => env.manager.dispose());
+  // 会话设置优先于 options 兜底；inheritTimeLimit=true 时子会话复制上限和继承标记。
+  const limitedRoot = await initRoot(env, {
+    meta: { subagentTimeLimitMs: 5000, subagentInheritTimeLimit: true }
+  });
+  const b = await env.manager.spawn({ parentSessionId: limitedRoot.id, parentAgentId: 'root', brief: '继承上限' });
+  assert.equal(env.manager.getTask(b.jobId).timeBudgetMs, 5000);
+  const bChild = await env.store.getSession(b.sessionId);
+  assert.equal(bChild.meta.subagentTimeLimitMs, 5000);
+  assert.equal(bChild.meta.subagentInheritTimeLimit, true);
+
+  // 不继承：本子任务仍受父会话上限约束，但子会话不再把上限/继承标记传给下一代。
+  const noInheritRoot = await initRoot(env, {
+    title: '不继承根',
+    meta: { subagentTimeLimitMs: 5000, subagentInheritTimeLimit: false }
+  });
+  const c = await env.manager.spawn({ parentSessionId: noInheritRoot.id, parentAgentId: 'root', brief: '不继承' });
+  assert.equal(env.manager.getTask(c.jobId).timeBudgetMs, 5000);
+  const cChild = await env.store.getSession(c.sessionId);
+  assert.equal(cChild.meta.subagentTimeLimitMs, 0);
+  assert.equal(cChild.meta.subagentInheritTimeLimit, false);
+
+  // 无会话设置时退回显式 options.timeBudgetMs。
+  const plainRoot = await initRoot(env, { title: '兜底根' });
+  const d = await env.manager.spawn({ parentSessionId: plainRoot.id, parentAgentId: 'root', brief: '兜底' });
+  assert.equal(env.manager.getTask(d.jobId).timeBudgetMs, 25);
+});
+
+test('subagent.stop 工具：只允许父会话停止直接子代理，手动取消带 byModel 来源', async (t) => {
+  const env = await setup({ maxChildrenPerParent: 4 }, { forceQueue: true });
+  t.after(() => env.manager.dispose());
+  const root = await initRoot(env, { title: '父 A' });
+  const other = await initRoot(env, { title: '父 B' });
+  const a = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: 'A' });
+  const b = await env.manager.spawn({ parentSessionId: other.id, parentAgentId: 'root', brief: 'B' });
+  const defs = env.AG.createSubagentTools({ subagentRef: { manager: env.manager } });
+  const stopDef = defs.find((d) => d.id === 'subagent.stop');
+  assert.ok(stopDef);
+  assert.equal(stopDef.risk, 'write');
+
+  // 其他父会话不能停 root 的子代理。
+  await assert.rejects(
+    stopDef.run({ jobId: a.jobId }, { sessionId: other.id, agentId: 'root' }),
+    (e) => e.code === 'EINVAL' && e.reason === 'not_parent'
+  );
+  // 未知 job / 缺少 jobId。
+  await assert.rejects(
+    stopDef.run({ jobId: 'missing' }, { sessionId: root.id, agentId: 'root' }),
+    (e) => e.code === 'ENOENT' && e.reason === 'job_not_found'
+  );
+  await assert.rejects(
+    stopDef.run({}, { sessionId: root.id, agentId: 'root' }),
+    (e) => e.code === 'EINVAL' && e.reason === 'job_missing'
+  );
+  assert.equal(env.manager.getTask(b.jobId).state, 'queued');
+
+  // 父会话停止自己的直接子代理：byModel 来源写入取消原因；幂等再次调用 alreadyFinished。
+  const stopped = await stopDef.run({ jobId: b.jobId }, { sessionId: other.id, agentId: 'root' });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.jobId, b.jobId);
+  assert.equal(stopped.byModel, true);
+  assert.equal(env.manager.getTask(b.jobId).state, 'cancelled');
+  const notice = env.service.calls.notifyFinished[env.service.calls.notifyFinished.length - 1];
+  assert.equal(notice.error.reason, 'model_cancel');
+  const again = await stopDef.run({ jobId: b.jobId }, { sessionId: other.id, agentId: 'root' });
+  assert.equal(again.ok, true);
+  assert.equal(again.alreadyFinished, true);
+  assert.ok(env.service.calls.stop.includes(b.sessionId));
+  // A 保持不动。
+  assert.equal(env.manager.getTask(a.jobId).state, 'queued');
 });

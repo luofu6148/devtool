@@ -304,7 +304,7 @@
     if (DT.Policy && typeof DT.Policy.normalize === 'function') {
       try { return DT.Policy.normalize(v); } catch (e) {}
     }
-    return (v === 'confirm' || v === 'readonly') ? v : 'auto';
+    return (v === 'auto' || v === 'readonly') ? v : 'confirm';
   }
 
   function policyOfSettings() {
@@ -352,14 +352,18 @@
   async function applyPolicy(p) {
     p = normPolicy(p);
     try {
-      var next = await S.saveSettings({ approvalPolicy: p });
+      var at = Date.now();
+      var next = await S.saveSettings({ approvalPolicy: p, approvalPolicyUpdatedAt: at });
       if (next && typeof next === 'object') SET.settings = next;
       try {
         if (DT.appState) {
           DT.appState.settings = (DT.appState.settings && typeof DT.appState.settings === 'object') ? DT.appState.settings : {};
           DT.appState.settings.approvalPolicy = p;
+          DT.appState.settings.approvalPolicyUpdatedAt = at;
         }
       } catch (e1) {}
+      // 刷新可能遇到 IDB 不可用/被清空：localStorage 保存最近一次策略（带时间戳），启动时按较新者恢复。
+      try { localStorage.setItem('devtool.v2.approvalPolicy', JSON.stringify({ v: p, at: at })); } catch (e2) {}
       updatePolicyUi();
       try {
         var audit = (DT.app && DT.app.services && DT.app.services.audit) || (DT.services && DT.services.audit);
@@ -701,7 +705,7 @@
     secPolicy.appendChild(policyDesc);
     var policyRow = h('div', 'dt-set-row dt-row wrap');
     var policyBtns = {};
-    [['auto', '自动放行'], ['confirm', '写与危险需确认'], ['readonly', '只读（拒绝写）']].forEach(function (pv) {
+    [['confirm', '写与危险需确认'], ['auto', '自动放行'], ['readonly', '只读（拒绝写）']].forEach(function (pv) {
       var b = h('button', 'dt-chip', pv[1]);
       b.type = 'button';
       b.title = policyDescOf(pv[0]);
@@ -710,7 +714,7 @@
       policyRow.appendChild(b);
     });
     secPolicy.appendChild(policyRow);
-    secPolicy.appendChild(h('div', 'dt-faint dt-set-hint', '自动放行（默认）=所有工具调用自动放行、只记审计、不弹审批窗；写与危险需确认=只读工具放行，写/删除/高级执行弹窗确认；只读（拒绝写）=只读工具放行，写/删除/高级执行直接拒绝、不弹窗。确认弹窗默认 ' + policyTimeoutSec() + ' 秒未处理自动拒绝（拒绝后 agent 不会永久挂起）。只读工具（risk=read）在任何策略下都放行；顶层 JS 执行仍由编辑器“执行环境：顶层”两次确认独立控制，不受此策略影响。'));
+    secPolicy.appendChild(h('div', 'dt-faint dt-set-hint', '写与危险需确认（默认）=只读工具放行，写/删除/高级执行弹窗确认；自动放行=所有工具调用自动放行、只记审计、不弹审批窗；只读（拒绝写）=只读工具放行，写/删除/高级执行直接拒绝、不弹窗。确认弹窗默认 ' + policyTimeoutSec() + ' 秒未处理自动拒绝（拒绝后 agent 不会永久挂起）。只读工具（risk=read）在任何策略下都放行；顶层 JS 执行仍由编辑器“执行环境：顶层”两次确认独立控制，不受此策略影响。'));
     root.appendChild(secPolicy);
 
     // wake 钩子

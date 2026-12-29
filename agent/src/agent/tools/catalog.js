@@ -1499,7 +1499,7 @@
       id: 'subagent.spawn',
       title: '启动子代理（新上下文）',
       risk: 'write',
-      description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史/当前回合；按自己的上下文/预算运行。完成后父会话收到摘要；子代理不能再向用户提问/用开发者模式，confirm 需确认的操作会被拒绝。完成后可用 send_message 继续（新一轮 run，受轮次/预算限制）。',
+      description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史/当前回合；按自己的上下文/预算运行。完成后父会话收到摘要；子代理不能向用户提问，开发者模式默认不继承（仅当队长会话开启开发者模式且允许子代理继承时可用 runtime_topEval，仍受审批/审计/审计策略约束），confirm 需确认的操作会被拒绝。完成后可用 send_message 继续（新一轮 run，受轮次/预算限制）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1515,7 +1515,7 @@
       id: 'subagent.fork',
       title: '启动子代理（继承父历史投影）',
       risk: 'write',
-      description: '启动一个继承父会话已完成边界压缩投影的子代理。它不包含父当前进行中的回合，也看不到父当前工具调用之后的新内容；父历史受 B0 预算/压缩约束。其余同 spawn：独立上下文/预算、完成后父摘要、完成后可用 send_message 继续（受轮次/预算限制）。',
+      description: '启动一个继承父会话已完成边界压缩投影的子代理。它不包含父当前进行中的回合，也看不到父当前工具调用之后的新内容；父历史受 B0 预算/压缩约束。其余同 spawn：独立上下文/预算、完成后父摘要、开发者模式默认不继承、完成后可用 send_message 继续（受轮次/预算限制）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1563,6 +1563,21 @@
           jobIds: { type: 'array', maxItems: 32, items: { type: 'string', minLength: 1, maxLength: 160 }, description: '等待多个子代理任务' },
           timeoutMs: { type: 'integer', minimum: 1, maximum: 600000, description: '等待上限毫秒，默认 30000' }
         },
+        additionalProperties: false
+      },
+      prepare: function (args) { return args; }
+    },
+    {
+      id: 'subagent.stop',
+      title: '手动停止子代理',
+      risk: 'write',
+      description: '手动停止当前会话直接发起的子代理/队友任务（立即截断，不是自动超时；超时由用户设置的子代理时间上限控制，默认不设）。只允许父会话停止自己的直接子代理，不能停止其他会话/父子的任务。停止后纯 job/队友通知不会自动唤醒它；补充信息继续用 send_message（新一轮 run 恢复），用户也可在 UI 直接发消息。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          jobId: { type: 'string', minLength: 1, maxLength: 160, description: '要停止的子代理 jobId' }
+        },
+        required: ['jobId'],
         additionalProperties: false
       },
       prepare: function (args) { return args; }

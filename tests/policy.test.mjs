@@ -56,35 +56,35 @@ async function expectCode(promise, code) {
 
 test('policy: 常量/归一化/get/label/description', () => {
   const { Policy } = loadPolicyCore();
-  assert.equal(Policy.DEFAULT, 'auto');
+  assert.equal(Policy.DEFAULT, 'confirm');
   assert.equal(Policy.TIMEOUT_MS, 120000);
   assert.deepEqual(J(Policy.POLICIES), ['auto', 'confirm', 'readonly']);
 
-  // normalize：大小写/空白容忍；未知/缺省一律 auto
+  // normalize：大小写/空白容忍；未知/缺省按默认 confirm
   assert.equal(Policy.normalize('auto'), 'auto');
   assert.equal(Policy.normalize('confirm'), 'confirm');
   assert.equal(Policy.normalize('  READONLY '), 'readonly');
   assert.equal(Policy.normalize('Confirm'), 'confirm');
-  assert.equal(Policy.normalize(''), 'auto');
-  assert.equal(Policy.normalize(null), 'auto');
-  assert.equal(Policy.normalize(undefined), 'auto');
-  assert.equal(Policy.normalize(5), 'auto');
-  assert.equal(Policy.normalize('weird'), 'auto');
-  assert.equal(Policy.normalize('read-only'), 'auto');
+  assert.equal(Policy.normalize(''), 'confirm');
+  assert.equal(Policy.normalize(null), 'confirm');
+  assert.equal(Policy.normalize(undefined), 'confirm');
+  assert.equal(Policy.normalize(5), 'confirm');
+  assert.equal(Policy.normalize('weird'), 'confirm');
+  assert.equal(Policy.normalize('read-only'), 'confirm');
 
   // get(settings)
-  assert.equal(Policy.get(undefined), 'auto');
-  assert.equal(Policy.get(null), 'auto');
-  assert.equal(Policy.get(''), 'auto');
-  assert.equal(Policy.get({}), 'auto');
+  assert.equal(Policy.get(undefined), 'confirm');
+  assert.equal(Policy.get(null), 'confirm');
+  assert.equal(Policy.get(''), 'confirm');
+  assert.equal(Policy.get({}), 'confirm');
   assert.equal(Policy.get({ approvalPolicy: 'confirm' }), 'confirm');
   assert.equal(Policy.get({ approvalPolicy: 'readonly' }), 'readonly');
   assert.equal(Policy.get({ approvalPolicy: 'AUTO' }), 'auto');
-  assert.equal(Policy.get({ approvalPolicy: 'bogus' }), 'auto');
+  assert.equal(Policy.get({ approvalPolicy: 'bogus' }), 'confirm');
   assert.equal(Policy.get('readonly'), 'readonly');
-  assert.equal(Policy.get('bogus'), 'auto');
+  assert.equal(Policy.get('bogus'), 'confirm');
 
-  // label/description：三种策略各有文案；未知按 auto
+  // label/description：三种策略各有文案；未知按默认 confirm
   for (const p of ['auto', 'confirm', 'readonly']) {
     assert.equal(typeof Policy.label(p), 'string');
     assert.ok(Policy.label(p).length > 0);
@@ -94,8 +94,8 @@ test('policy: 常量/归一化/get/label/description', () => {
   assert.equal(Policy.label('auto'), '自动放行');
   assert.equal(Policy.label('confirm'), '写与危险需确认');
   assert.equal(Policy.label('readonly'), '只读（拒绝写）');
-  assert.equal(Policy.label('weird'), Policy.label('auto'));
-  assert.equal(Policy.description('weird'), Policy.description('auto'));
+  assert.equal(Policy.label('weird'), Policy.label('confirm'));
+  assert.equal(Policy.description('weird'), Policy.description('confirm'));
 });
 
 test('policy: resolve 语义矩阵（auto/confirm/readonly × read/write/danger/advanced/未知/缺省）', () => {
@@ -129,16 +129,16 @@ test('policy: resolve 语义矩阵（auto/confirm/readonly × read/write/danger/
     assert.equal(r.action, 'deny', 'readonly/' + risk);
     assert.equal(r.policy, 'readonly');
   }
-  // 缺省/未知/非字符串策略 -> 按 auto 全放行，返回 policy='auto'
+  // 缺省/未知/非字符串策略 -> 按默认 confirm 处理，写操作需确认（fail-safe）
   for (const bad of [undefined, null, '', 'weird', 5]) {
     const r = Policy.resolve({ risk: 'write', policy: bad });
-    assert.equal(r.action, 'allow');
-    assert.equal(r.policy, 'auto');
+    assert.equal(r.action, 'ask');
+    assert.equal(r.policy, 'confirm');
   }
-  // 非法入参不崩：resolve()/resolve(null)/resolve('weird')
-  assert.equal(Policy.resolve().action, 'allow');
-  assert.equal(Policy.resolve(null).action, 'allow');
-  assert.equal(Policy.resolve('weird').action, 'allow');
+  // 非法入参不崩：resolve()/resolve(null)/resolve('weird') 按默认 confirm 需确认
+  assert.equal(Policy.resolve().action, 'ask');
+  assert.equal(Policy.resolve(null).action, 'ask');
+  assert.equal(Policy.resolve('weird').action, 'ask');
   // 只读只认 risk==='read'（大小写/未知风险不冒充只读）
   assert.equal(call('READ', 'confirm').action, 'ask');
   assert.equal(call('read', 'confirm').action, 'allow');

@@ -78,9 +78,9 @@ test('boot: startAgent 组装 store/service/provider/native 工具；显式启�
   assert.equal(runtime.providerManager.ready(), false);
   assert.equal(env.factoryCalls.length, 0);
   assert.equal(runtime.nativeTools.complete, true);
-  assert.equal(runtime.nativeTools.registered.length, 22);
-  // 22 个自有原生工具 + 始终注册但受会话白名单门控的 runtime.topEval。
-  assert.equal(env.registered.size, 23);
+  assert.equal(runtime.nativeTools.registered.length, 23);
+  // 23 个自有原生工具 + 始终注册但受会话白名单门控的 runtime.topEval。
+  assert.equal(env.registered.size, 24);
   assert.ok(env.registered.has('web_search'));
   assert.ok(env.registered.has('read_image'));
   assert.ok(env.registered.has('todo_write'));
@@ -317,7 +317,7 @@ test('会话级开发模式: 顶层执行实现始终注册但受白名单门控
   // 顶层执行实现始终注册，便于执行门识别直接调用；但默认没有任何会话开启。
   assert.equal(env.registered.has('runtime.topEval'), true);
   assert.ok(runtime.tools.resolve('runtime.topEval'));
-  assert.equal(runtime.tools.listModelTools().length, 44);
+  assert.equal(runtime.tools.listModelTools().length, 45);
   const initialSnap = await runtime.getSettingsSnapshot();
   assert.equal('developerMode' in initialSnap, false);
   assert.equal(initialSnap.topLevelToolRegistered, true);

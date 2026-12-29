@@ -467,10 +467,12 @@
     var subagentRun = params.subagent === true || depth > 0;
     /*
      * 开发者模式按当前 run 固定白名单：service 在 run 开始时按会话有效状态
-     * （session.meta.developerMode、非归档、非子代理）传入 developerMode。
-     * 子代理/队友永不允许；工具列表与执行 ctx 都用同一个值，避免只靠隐藏名字。
+     * （根自身 meta；或根开启且允许子代理继承时的子代理）传入 developerMode。
+     * 子代理默认不继承；继承开启时与根同样按此白名单放行，执行前仍复核
+     * checkDeveloperMode，并继续受审批/审计/审计策略约束。
+     * 工具列表与执行 ctx 都用同一个值，避免只靠隐藏名字。
      */
-    var topEvalAllowed = params.developerMode === true && !subagentRun;
+    var topEvalAllowed = params.developerMode === true;
     var budgetRaw = Number(params.subagentTokenBudget);
     // 只有子代理 run 才受 tokenBudget 影响；0/缺失/非法均视为不限。
     var subagentTokenBudget = (subagentRun && isFinite(budgetRaw) && budgetRaw > 0)
@@ -478,7 +480,6 @@
       : 0;
     var forbiddenTools = subagentRun ? {
       ask_user: true,
-      runtime_topEval: true,
       subagent_spawn: true,
       subagent_fork: true,
     } : null;

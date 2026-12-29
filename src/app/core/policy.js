@@ -5,14 +5,14 @@
 
   /*
    * 审批策略（审批门策略）：纯函数、无 DOM、Node 可测。
-   *  - auto（默认）：所有工具调用自动放行，只记审计，不弹审批窗；
-   *  - confirm：read 工具放行；write/danger/advanced 需人工弹窗确认；
+   *  - confirm（默认）：read 工具放行；write/danger/advanced 需人工弹窗确认；
+   *  - auto：所有工具调用自动放行，只记审计，不弹审批窗；
    *  - readonly：read 工具放行；write/danger/advanced 直接拒绝（不弹窗）。
    * 语义分工：策略只决定“工具门禁”如何处理；顶层 JS 执行仍由编辑器两步确认独立控制。
-   * 未知策略/缺省一律按 auto 处理（向后兼容旧 settings）。
+   * 未知策略/缺省按默认 confirm 处理（fail-safe；旧 settings 未保存策略时不会自动放行）。
    */
 
-  var DEFAULT = 'auto';
+  var DEFAULT = 'confirm';
   var TIMEOUT_MS = 120000;
   var POLICIES = Object.freeze(['auto', 'confirm', 'readonly']);
 

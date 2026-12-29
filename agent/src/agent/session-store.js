@@ -600,7 +600,8 @@
       ['sessionId', 'agentId', 'parentSessionId', 'parentAgentId', 'mode', 'title', 'brief',
         'depth', 'state', 'runId', 'ok', 'error', 'resultSummary', 'usage', 'cache',
         'createdAt', 'startedAt', 'finishedAt', 'durationMs', 'lastRunDurationMs',
-        'totalDurationMs', 'turns', 'tokenBudget', 'tokensUsed', 'tokensRemaining',
+        'totalDurationMs', 'turns', 'timeBudgetMs', 'timeoutTriggered', 'timedOut',
+        'tokenBudget', 'tokensUsed', 'tokensRemaining',
         'budgetExceeded', 'budgetBasis', 'hasResult', 'text'].forEach(function (k) {
         if (payload[k] !== undefined) entry[k] = AG.cloneJson(payload[k]);
       });

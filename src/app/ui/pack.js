@@ -363,6 +363,10 @@
         var cur = await S.getSettings();
         var patch = {};
         Object.keys(extras.settings).forEach(function (k) { if (!(k in (cur || {}))) patch[k] = extras.settings[k]; });
+        if (patch.approvalPolicy === 'auto' || patch.approvalPolicy === 'confirm' || patch.approvalPolicy === 'readonly') {
+          patch.approvalPolicyUpdatedAt = Date.now();
+          try { localStorage.setItem('devtool.v2.approvalPolicy', JSON.stringify({ v: patch.approvalPolicy, at: patch.approvalPolicyUpdatedAt })); } catch (e3) {}
+        }
         if (Object.keys(patch).length) { await S.saveSettings(patch); messages.push('已合并设置项 ' + Object.keys(patch).join(', ')); }
       } catch (e) { messages.push('设置合并失败: ' + errMsg(e)); }
     }

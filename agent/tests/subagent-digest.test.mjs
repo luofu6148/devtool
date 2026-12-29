@@ -383,7 +383,7 @@ test('digest: 成功/失败/预算超限/中断/取消/超时混合，一行摘�
     }),
     makeSubNotice({
       jobId: 'subjob_timeout', agentId: 'sub_timeout', title: '超时任务', state: 'error', ok: false,
-      error: { code: 'ETIMEOUT', message: '子代理超过时间预算（30ms）', reason: 'timeout', timedOut: true },
+      error: { code: 'ETIMEOUT', message: '子代理超过用户设置的时间上限（30ms）', reason: 'timeout', timedOut: true },
       resultSummary: '', turns: 1, tokenBudget: 100, tokensUsed: 5, tokensRemaining: 95,
       budgetExceeded: false, hasResult: false
     })
@@ -428,7 +428,7 @@ test('digest: 成功/失败/预算超限/中断/取消/超时混合，一行摘�
   assert.ok(cancelLine.includes('用户取消'));
   const timeoutLine = digest.split('\n').find((line) => line.includes('subjob_timeout')) || '';
   assert.ok(timeoutLine.includes('[超时]'));
-  assert.ok(timeoutLine.includes('超过时间预算'));
+  assert.ok(timeoutLine.includes('超过用户设置的时间上限'));
 
   // 每个子代理各自的完整结果仍在 subagent.finished 与投影里
   const finished = (await env.store.listEvents(root.id)).filter((e) => e.type === 'subagent.finished');

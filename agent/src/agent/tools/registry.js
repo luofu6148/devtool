@@ -467,7 +467,10 @@
         auditDenied(entry, input, ctx || {}, validationErr);
         return errorResult(validationErr, entry, startedAt);
       }
-      if (isSubagentContext(ctx) && (entry.id === 'ask_user' || entry.id === 'runtime.topEval' ||
+      // 子代理固定禁投：ask_user、派生。runtime.topEval 不再按子代理身份直接拒绝，
+      // 而是由下方 ctx.topEvalAllowed（loop 每轮 run 白名单，默认不继承，仅队长开启
+      // 开发者模式且允许继承时为 true）与执行前复核共同门控。
+      if (isSubagentContext(ctx) && (entry.id === 'ask_user' ||
           entry.id === 'subagent.spawn' || entry.id === 'subagent.fork')) {
         var forbiddenErr = AG.makeError(AG.ERR.EINVAL, '子代理不能使用工具: ' + entry.id, {
           reason: 'subagent_forbidden'

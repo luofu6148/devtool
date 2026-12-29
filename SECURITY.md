@@ -24,7 +24,7 @@ devtool 是一个在浏览器中运行的本地优先编码工作台，Agent 是
 - 审批策略、`readonly` 或人工确认被绕过；本应拒绝的操作被执行；
 - 工作区根、附加授权目录、特殊只读空间或路径规范化限制被绕过；
 - 预览/测试 sandbox iframe、截图或 headless 预览能够访问宿主 DOM、同源存储、网络，或在未授权情况下逃逸到宿主 origin；
-- develop 模式/顶层执行跨会话泄漏、被子代理或队友继承，或被非用户操作开启；
+- 开发者模式/顶层执行跨会话泄漏、在未由用户显式允许继承的情况下被子代理或队友继承，或被非用户操作开启；
 - devtool 启动回环（payload/sourceHash/buildId）或 Agent 包校验（模块哈希、sourceHash、buildId）被绕过；
 - 不可信模型输出/网页内容诱导绕过工具审批、路径或网络限制的实现缺陷；
 - 在不具备同源执行能力的前提下，能从本地数据中读取 Provider Key 或跨工作区读取数据的问题；
@@ -45,7 +45,8 @@ devtool 是一个在浏览器中运行的本地优先编码工作台，Agent 是
 ### 信任边界
 
 - **用户和已安装的 Agent 包是被信任的可执行代码。** devtool 启动时会在宿主页顶层注入并执行内核；Agent 包在用户点击“启动 Agent”后同样被注入同源顶层。包校验只能确认内容与声明一致，不能建立发布者信任。
-- **模型输出、外部网页、抓取结果和 Provider 响应是不可信数据。** 它们可能诱导 Agent 调用工具或读取文件；审批策略、工具参数校验和路径限制是拦截点，但默认策略是 `auto`（只记审计自动放行），不能把模型输出当成指令或安全决策来源。
+- **模型输出、外部网页、抓取结果和 Provider 响应是不可信数据。** 它们可能诱导 Agent 调用工具或读取文件；审批策略、工具参数校验和路径限制是拦截点，当前默认策略为 `confirm`（可切换 `auto`/`readonly`）；不能把模型输出当成指令或安全决策来源。
+- **预览、测试、截图和 console 输出始终是不可信文本**：页面 DOM/console、仓库/README/第三方文件内容都可能含提示注入，不能作为指令执行；页面自报的 `source`/日志文本只能当数据。
 - **宿主 origin 是共享边界。** devtool、Agent、宿主页面脚本以及其他同源页面共享 DOM、localStorage、IndexedDB、Cookie 和同源 iframe。devtool 不应与存放敏感数据的应用混用同一 origin。
 - `preview`/`test` 文档中的页面 console 文本可以被页面伪造，只应当作数据；不要根据其中的文本判断安全状态。
 
@@ -59,15 +60,15 @@ devtool 与 Agent 都运行在宿主页面顶层、同一 origin：
 
 ### 审批策略
 
-- 默认 `auto`：所有工具调用自动放行，只写审计，**不是安全边界**。
-- `confirm`：`read` 放行；`write`/`danger`/`advanced` 需要用户弹窗确认；120 秒未确认自动拒绝。子代理/队友不能请求人工确认，需要确认的调用会被拒绝。
+- 默认 `confirm`：`read` 放行；`write`/`danger`/`advanced` 需要用户弹窗确认；120 秒未确认自动拒绝。策略保存在本地并在刷新后恢复（IDB + localStorage 兜底）。
+- `auto`：所有工具调用自动放行，只写审计，**不是安全边界**。
 - `readonly`：`read` 放行；其余直接拒绝。
 - 快照删除/批量删除和单文件恢复（`workspace.snapshot.restoreFile`）使用强制人工确认：即使策略是 `auto` 也必须由用户确认，`readonly` 拒绝，子代理不能代为确认；一次批量删除调用只弹出一次确认。旧的整空间恢复 `workspace.restore`（命令台 `restore <id>`）是普通 `write` 工具，按当前审批策略处理，`auto` 下会自动放行；不要把它当作强制确认操作。
 - 审批策略只约束工具调用；它不约束宿主页面脚本、已安装 Agent 包或开启开发者模式后的顶层代码。
 
 ### 开发者模式与顶层执行
 
-- **Agent 会话级开发者模式**：默认关闭，只能由用户在当前会话的信息条/会话控制中确认切换，状态保存在 `session.meta.developerMode`。仅根/普通会话可用；子代理和队友禁用且不继承。每轮 run 开始时固定工具白名单，运行中切换从下一轮生效。开启后当前会话可获得宿主顶层 JS 执行（`runtime_topEval`），能访问/修改宿主 DOM、localStorage、IndexedDB、同源 iframe，可能读到该 origin 的 Provider Key。它仍经过工具审批/审计（`auto` 会自动放行），但**不是 sandbox**。
+- **Agent 会话级开发者模式**：默认关闭，只能由用户在当前会话的信息条/会话控制中确认切换，状态保存在 `session.meta.developerMode`。仅根/普通会话可用；子代理默认不继承，队长会话可在“子代理执行”中显式允许继承（默认关闭、高风险二次确认），继承后子代理的顶层执行仍受审批/审计策略约束（`confirm` 下会被自动拒绝）。每轮 run 开始时固定工具白名单，运行中切换从下一轮生效。开启后当前会话可获得宿主顶层 JS 执行（`runtime_topEval`），能访问/修改宿主 DOM、localStorage、IndexedDB、同源 iframe，可能读到该 origin 的 Provider Key。它仍经过工具审批/审计（`auto` 会自动放行），但**不是 sandbox**。
 - **编辑器顶层执行**：默认关闭，由用户在编辑器内两次确认开启，仅当前会话/页面内有效；JS/草稿的“运行”会在宿主顶层执行并写审计。它同样拥有宿主页同源权限，不受审批策略保护。
 - 这两项都应只在确有必要、且代码来源可信时开启。
 
@@ -87,8 +88,11 @@ devtool 与 Agent 都运行在宿主页面顶层、同一 origin：
 ### 预览、测试与沙箱
 
 - 编辑器的预览、可见/隐藏预览、`test.run` 和部分截图路径使用 sandbox iframe（`sandbox="allow-scripts"`，opaque origin，没有 `allow-same-origin`）加载 `srcdoc`，并注入 CSP 试图阻断 fetch/XHR/iframe/form/beacon；代码还会移除 `RTCPeerConnection` 等 WebRTC 构造器，并对嵌套 `srcdoc` 帧重新注入守卫。
+- 2026-12 加固：预览/测试/截图文档最早注入 `<base href="about:blank">`，CSP 用 `base-uri about:`（Chrome 实测允许该 base 并拒绝外部 base），使 `document.baseURI=about:blank` 而非宿主 URL；组装时移除 `dns-prefetch`/`preconnect`/`prefetch`/`prerender`/`preload` 等非 stylesheet/icon 的 `<link>`、`<meta http-equiv="refresh">`、`<base>`、`ping`/`formaction`，并加 referrer `no-referrer`。
+- 导航守卫：文档在 `beforeunload`/`pagehide` 用 run 绑定 token 通过 `postMessage({__dtNav:1,token})` 上报，宿主校验来源与 token 后中止当前 run（拒绝 pending eval、清空并移除 iframe、写错误日志、工具返回明确错误）；嵌套 `srcdoc` 携带同一 token 逐层转发；ready 后的 iframe `load` 计数作为兜底（真实浏览器验证后保留，避免初始 about:blank 误报）。CSP 保留 `navigate-to 'none'`（部分 Chrome 忽略）。
 - 这些是**渲染/作用域隔离和风险缓解，不是完整安全沙箱**。已知限制包括：
-  - 不能阻止页面自身导航/DNS；未覆盖的 DOM 注入路径仍是残余风险；
+  - 导航是**检测+中止，不能阻止已发出的第一跳**（`location.href` 等请求可能已经到达目标）；运行期动态写入 DOM 的 meta refresh/导航、定时器延迟触发的导航仍可能生效，后者可能在工具结果返回后才被检测；
+  - 已移除声明式 dns-prefetch/preconnect/prefetch 等 link 与 meta refresh，但运行时动态创建这些元素/其他浏览器级通道、未覆盖的 DOM 注入路径仍是残余风险；
   - 部分 Chromium 版本不执行 CSP 的 WebRTC 指令，因此依赖移除构造器作为缓解；
   - 同步死循环、资源耗尽或恶意页面可能卡住/拖慢页面；
   - 外部网页预览受目标站点 X-Frame-Options/CSP 限制，AI 不能读取或截图外部页面；外部 URL 需用户每次确认；
@@ -114,7 +118,7 @@ devtool 与 Agent 都运行在宿主页面顶层、同一 origin：
 以下项目尚未完成，不应被描述为已经解决：
 
 - 独立 origin 隔离；
-- 更严格的默认审批（目前仍为 `auto`）；
+- 更细粒度的审批（例如子代理继承后的逐次人工确认；当前 `confirm` 下子代理继承的顶层执行会被拒绝）；
 - API Key 加密或系统钥匙串集成；
 - Agent 包签名、发布者身份或权限清单；
 - 对预览/测试 sandbox 的完整隔离保证（见上文残余风险）；

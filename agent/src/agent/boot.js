@@ -571,6 +571,27 @@
       }
       return await ws.mkdir(id, path);
     };
+    /*
+     * 会话级子代理执行设置：转发 service。
+     * - getSubagentSettings 对根读自身 meta；子代理/队友读根会话并带 inherited:true；
+     * - setSubagentSettings 原子合并 metaPatch 并拒绝子代理/归档/未知字段；
+     * - 返回值与 setDeveloperMode 风格一致，附带 settings 与受限 snapshot。
+     */
+    runtime.getSubagentSettings = function (sessionId) {
+      return service.getSubagentSettings(sessionId);
+    };
+    runtime.setSubagentSettings = async function (sessionId, patch) {
+      var result = await service.setSubagentSettings(sessionId, patch);
+      var snapshot = await readSnapshot();
+      try { service.emit('settings:update', snapshot); } catch (_eSubSetEmit) {}
+      return {
+        ok: true,
+        sessionId: (sessionId === undefined || sessionId === null) ? '' : String(sessionId),
+        session: result.session,
+        settings: result.settings,
+        snapshot: snapshot
+      };
+    };
     runtime.getWorkspaceSwitch = function (sessionId) {
       return service.getWorkspaceSwitch(sessionId);
     };

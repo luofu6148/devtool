@@ -191,6 +191,9 @@
       instructionsRefreshing: false,
       infoExpanded: false,
       sessionMsg: null,
+      subagentSettings: Object.create(null),
+      subagentDraft: Object.create(null),
+      subagentBusy: null,
       tasksTab: 'tasks',
       settingsMsg: null,
       testResult: null,
@@ -1637,13 +1640,16 @@
       var err = sa && sa.error && typeof sa.error === 'object' ? sa.error : null;
       var interrupted = !!(err && err.reason === 'interrupted');
       var budget = !!(sa && (sa.budgetExceeded === true || (err && err.reason === 'token_budget')));
+      var timeout = !!(sa && (sa.timeoutTriggered === true || sa.timedOut === true ||
+        (err && err.reason === 'timeout')));
       if (st === 'done') return { key: 'done', label: '已完成' };
       if (st === 'error') {
+        if (timeout) return { key: 'error', label: '执行超时' };
         if (interrupted) return { key: 'interrupted', label: '已中断' };
         if (budget) return { key: 'error', label: '预算超限' };
         return { key: 'error', label: '失败' };
       }
-      if (st === 'cancelled') return { key: 'cancelled', label: '已取消' };
+      if (st === 'cancelled') return { key: 'cancelled', label: timeout ? '已停止（超时）' : '已取消' };
       if (st === 'running') return { key: 'running', label: '运行中' };
       return { key: 'queued', label: '排队中' };
     }
@@ -1810,17 +1816,303 @@
       return sessionDeveloperModeOn(activeSessionRecord());
     }
 
+    /* ---------------------- 子代理执行（超时/继承设置） ---------------------- */
+
+    function isSubagentSessionRecord(session) {
+      if (!session || typeof session !== 'object') return false;
+      if (session.parentSessionId) return true;
+      if ((Number(session.depth) || 0) > 0) return true;
+      if (session.rootSessionId && session.id && String(session.rootSessionId) !== String(session.id)) return true;
+      if (session.meta && session.meta.subagent) return true;
+      return false;
+    }
+
+    function copyOwnFields(target, source) {
+      var out = target || {};
+      if (!source || typeof source !== 'object') return out;
+      for (var k in source) {
+        if (Object.prototype.hasOwnProperty.call(source, k)) out[k] = source[k];
+      }
+      return out;
+    }
+
+    function normalizeSubagentSettingsData(raw) {
+      var o = (raw && typeof raw === 'object') ? raw : {};
+      var ms = finiteNumber(o.timeLimitMs);
+      return {
+        timeLimitMs: ms !== null && ms >= 0 ? ms : 0,
+        inheritTimeLimit: o.inheritTimeLimit === true,
+        inheritDeveloperMode: o.inheritDeveloperMode === true,
+        effectiveDeveloperMode: o.effectiveDeveloperMode === true,
+        isSubagent: o.isSubagent === true,
+        inherited: o.inherited === true
+      };
+    }
+
+    // 加载当前会话的子代理执行设置；接口缺失/失败时降级为错误状态，不崩溃。
+    function ensureSubagentSettings(sessionId, opts) {
+      if (destroyed) return Promise.resolve(null);
+      var sid = String(sessionId || '');
+      if (!sid) return Promise.resolve(null);
+      var force = !!(opts && opts.force);
+      var cur = state.subagentSettings[sid];
+      if (cur && cur.loading && cur.promise) return cur.promise;
+      if (!force && cur && cur.loaded) return Promise.resolve(cur.data);
+      if (typeof runtime.getSubagentSettings !== 'function') {
+        var missing = {
+          loading: false, loaded: false, data: null, promise: Promise.resolve(null),
+          error: { message: '当前运行时未提供子代理执行设置接口' }
+        };
+        state.subagentSettings[sid] = missing;
+        if (state.open && state.activeId === sid) {
+          if (state.panel === 'controls') renderSessionControl();
+          updateHeader();
+        }
+        return missing.promise;
+      }
+      var entry = {
+        loading: true,
+        loaded: !!(cur && cur.loaded),
+        data: cur ? cur.data : null,
+        error: null,
+        promise: null
+      };
+      state.subagentSettings[sid] = entry;
+      var promise = Promise.resolve().then(function () {
+        return runtime.getSubagentSettings(sid);
+      }).then(function (data) {
+        if (destroyed) return null;
+        if (state.subagentSettings[sid] !== entry) return data;
+        entry.loading = false;
+        entry.loaded = true;
+        entry.error = null;
+        entry.data = normalizeSubagentSettingsData(data);
+        entry.promise = null;
+        if (state.open && state.activeId === sid) {
+          if (state.panel === 'controls') renderSessionControl();
+          updateHeader();
+        }
+        return entry.data;
+      }, function (err) {
+        if (destroyed) return null;
+        if (state.subagentSettings[sid] !== entry) return null;
+        entry.loading = false;
+        entry.loaded = false;
+        entry.error = err || { message: '未知错误' };
+        entry.promise = null;
+        if (state.open && state.activeId === sid) {
+          if (state.panel === 'controls') renderSessionControl();
+          updateHeader();
+        }
+        return null;
+      });
+      entry.promise = promise;
+      if (state.open && state.activeId === sid && state.panel === 'controls') renderSessionControl();
+      return promise;
+    }
+
+    function applySessionMetaFromResult(sessionId, result) {
+      if (!result || !result.session) return;
+      var s = result.session;
+      if (typeof s.title === 'string') state.titles[sessionId] = s.title;
+      if (state.projection && state.projection.session && state.projection.session.id === sessionId) {
+        if (s.meta !== undefined) state.projection.session.meta = s.meta;
+        if (s.archived !== undefined) state.projection.session.archived = s.archived;
+      }
+      for (var i = 0; i < state.sessions.length; i++) {
+        if (state.sessions[i] && String(state.sessions[i].id) === String(sessionId)) {
+          if (s.meta !== undefined) state.sessions[i].meta = s.meta;
+          if (s.archived !== undefined) state.sessions[i].archived = s.archived;
+          break;
+        }
+      }
+    }
+
+    function applySubagentSettingsResult(sessionId, result, patch) {
+      applySessionMetaFromResult(sessionId, result);
+      var prev = state.subagentSettings[sessionId];
+      var prevData = prev && prev.data ? prev.data : null;
+      var nextData;
+      if (result && result.settings && typeof result.settings === 'object') {
+        nextData = normalizeSubagentSettingsData(result.settings);
+      } else if (prevData) {
+        nextData = copyOwnFields(normalizeSubagentSettingsData(prevData), patch || {});
+      } else {
+        nextData = normalizeSubagentSettingsData(copyOwnFields({ isSubagent: false }, patch || {}));
+      }
+      state.subagentSettings[sessionId] = {
+        loading: false, loaded: true, error: null, data: nextData, promise: null
+      };
+    }
+
+    function activeDevModeInfo() {
+      var sess = activeSessionRecord();
+      if (!sess) return { on: false, known: true, subagent: false };
+      if (sessionDeveloperModeOn(sess)) return { on: true, known: true, subagent: false };
+      if (isSubagentSessionRecord(sess)) {
+        var sid = String(sess.id || state.activeId || '');
+        var entry = sid ? state.subagentSettings[sid] : null;
+        if (entry && entry.loaded && entry.data && typeof entry.data.effectiveDeveloperMode === 'boolean') {
+          return { on: entry.data.effectiveDeveloperMode === true, known: true, subagent: true };
+        }
+        if (entry && entry.loading) return { on: false, known: false, subagent: true, loading: true };
+        return { on: false, known: false, subagent: true, error: !!(entry && entry.error) };
+      }
+      return { on: false, known: true, subagent: false };
+    }
+
+    async function saveSubagentTimeLimit(sessionId, mode, customValue) {
+      if (destroyed || state.subagentBusy) return;
+      var sid = (sessionId === undefined || sessionId === null || sessionId === '')
+        ? String(state.activeId || '') : String(sessionId);
+      if (!sid) {
+        notify('先选择会话，再保存子代理执行设置', 'warn');
+        return;
+      }
+      var timeLimitMs;
+      if (mode === 'custom') {
+        var parsed = H().parseSubagentTimeLimitMinutes(customValue);
+        if (!parsed.ok) {
+          state.sessionMsg = { kind: 'error', text: parsed.error };
+          notify(parsed.error, 'error');
+          refreshSessionControlUI();
+          return;
+        }
+        timeLimitMs = parsed.timeLimitMs;
+      } else {
+        var checked = H().validateSubagentTimeLimitMs(mode === '' ? NaN : Number(mode));
+        if (!checked.ok || (checked.timeLimitMs !== 0 && checked.timeLimitMs % 60000 !== 0)) {
+          var msg = checked.error || '请选择有效的时间上限（不限、5/15/30/60 分钟、2 小时或自定义分钟）';
+          state.sessionMsg = { kind: 'error', text: msg };
+          notify(msg, 'error');
+          refreshSessionControlUI();
+          return;
+        }
+        timeLimitMs = checked.timeLimitMs;
+      }
+      if (typeof runtime.setSubagentSettings !== 'function') {
+        var noApi = '当前运行时没有子代理执行设置接口，无法保存';
+        state.sessionMsg = { kind: 'error', text: noApi };
+        notify(noApi, 'error');
+        refreshSessionControlUI();
+        return;
+      }
+      state.subagentBusy = 'time';
+      state.sessionMsg = null;
+      refreshSessionControlUI();
+      try {
+        var result = await runtime.setSubagentSettings(sid, { timeLimitMs: timeLimitMs });
+        if (destroyed) return;
+        applySubagentSettingsResult(sid, result, { timeLimitMs: timeLimitMs });
+        delete state.subagentDraft[sid];
+        var okText = '子代理执行时间上限已保存为“' + H().formatTimeLimit(timeLimitMs) + '”；新派生的子代理生效（已启动的子代理不受影响）。';
+        state.sessionMsg = { kind: 'ok', text: okText };
+        notify('子代理执行时间上限已保存：新派生的子代理生效', 'ok');
+        if (state.open) updateHeader();
+      } catch (err) {
+        if (destroyed) return;
+        state.sessionMsg = { kind: 'error', text: '保存子代理执行时间上限失败：' + fmtError(err) };
+        notify('保存子代理执行时间上限失败：' + fmtError(err), 'error');
+      } finally {
+        state.subagentBusy = null;
+        if (!destroyed && state.open) refreshSessionControlUI();
+      }
+    }
+
+    async function setSubagentInheritOption(sessionId, key, next) {
+      if (destroyed || state.subagentBusy) return;
+      var sid = (sessionId === undefined || sessionId === null || sessionId === '')
+        ? String(state.activeId || '') : String(sessionId);
+      if (!sid) {
+        notify('先选择会话，再修改子代理执行设置', 'warn');
+        return;
+      }
+      if (key !== 'inheritTimeLimit' && key !== 'inheritDeveloperMode') return;
+      if (typeof runtime.setSubagentSettings !== 'function') {
+        var noApi = '当前运行时没有子代理执行设置接口，无法保存';
+        state.sessionMsg = { kind: 'error', text: noApi };
+        notify(noApi, 'error');
+        refreshSessionControlUI();
+        return;
+      }
+      state.subagentBusy = key;
+      state.sessionMsg = null;
+      refreshSessionControlUI();
+      if (key === 'inheritDeveloperMode' && next === true) {
+        var ok = await hostModal({
+          title: '允许子代理继承开发者模式（高风险）',
+          message: '这是高风险权限：开启后，只有在当前会话的开发者模式已开启时，子代理才会继承开发者模式（宿主顶层执行 runtime_topEval）。\n\n' +
+            '子代理可访问宿主 DOM、localStorage、IndexedDB（含该 origin 的数据，可能包括 Provider Key），并可能改坏宿主 UI；同步死循环只能刷新。默认不继承。\n\n' +
+            '继承后仍走 devtool 现有审批/审计策略；已存在但已结束的子代理不会自动重启，需队长或用户给它发消息唤醒，其下一轮 run 才生效；正在运行的一轮工具列表已固定，下一轮生效。子代理不能自行开启/修改。\n\n' +
+            '注意：子代理不能替用户确认审批；审批策略为 confirm 时，子代理的 runtime_topEval 会被自动拒绝，需要把审批策略切为 auto 才能实际执行（readonly 也会拒绝）。确认开启继承？',
+          confirmText: '确认允许子代理继承开发者模式',
+          cancelText: '取消',
+          danger: true
+        });
+        if (destroyed) return;
+        if (!ok) {
+          state.subagentBusy = null;
+          refreshSessionControlUI();
+          return;
+        }
+      }
+      try {
+        var patch = {};
+        patch[key] = next === true;
+        var result = await runtime.setSubagentSettings(sid, patch);
+        if (destroyed) return;
+        applySubagentSettingsResult(sid, result, patch);
+        var text;
+        if (key === 'inheritDeveloperMode') {
+          text = next
+            ? '允许子代理继承开发者模式已开启：仅当当前会话开发者模式开启时，子代理（已有/新派生）在下一轮 run 可使用宿主顶层执行；已结束的需先被消息唤醒（不会自动重启）。仍走审批/审计。'
+            : '允许子代理继承开发者模式已关闭：子代理下一轮 run 不再继承宿主顶层执行（已结束的需唤醒后生效）。';
+        } else {
+          text = next
+            ? '允许子代理继承此时间上限已开启（供子代理再派生子代理时沿用）；新派生的子代理生效。'
+            : '允许子代理继承此时间上限已关闭；新派生的子代理生效。';
+        }
+        state.sessionMsg = { kind: 'ok', text: text };
+        notify(key === 'inheritDeveloperMode'
+          ? (next ? '允许子代理继承开发者模式已开启（高风险，下一轮 run 生效；已结束子代理需唤醒）' : '允许子代理继承开发者模式已关闭')
+          : (next ? '允许子代理继承时间上限已开启' : '允许子代理继承时间上限已关闭'), 'ok');
+        if (state.open) updateHeader();
+      } catch (err) {
+        if (destroyed) return;
+        state.sessionMsg = { kind: 'error', text: '保存子代理执行设置失败：' + fmtError(err) };
+        notify('保存子代理执行设置失败：' + fmtError(err), 'error');
+      } finally {
+        state.subagentBusy = null;
+        if (!destroyed && state.open) refreshSessionControlUI();
+      }
+    }
+
     function updateSubInfo() {
       if (!state.open || destroyed) return;
-      var devOn = developerModeEnabled();
+      var devInfo = activeDevModeInfo();
+      var devOn = devInfo.on;
       if (nodes.devBadge) {
         nodes.devBadge.hidden = false;
         nodes.devBadge.classList.toggle('on', devOn);
         nodes.devBadge.classList.toggle('off', !devOn);
-        nodes.devBadge.textContent = devOn ? '开发者：开' : '开发者：关';
-        var devTitle = '当前会话开发者模式：' + (devOn ? '开启' : '关闭') + '；点击切换（仅影响当前会话）';
-        nodes.devBadge.setAttribute('title', devTitle);
-        nodes.devBadge.setAttribute('aria-label', devTitle);
+        if (devInfo.subagent) {
+          nodes.devBadge.textContent = devInfo.known
+            ? (devOn ? '开发者：开' : '开发者：关')
+            : '开发者：未知';
+          nodes.devBadge.disabled = true;
+          var subDevTitle = '子代理/队友会话：开发者模式默认不继承；队长会话开启开发者模式并勾选“允许子代理继承开发者模式”后才能使用；子代理不能自行开启/修改。' +
+            (devInfo.known
+              ? ('当前实际：' + (devOn ? '可用（宿主顶层执行）' : '不可用') + '。')
+              : (devInfo.loading ? '当前实际：读取中…' : '当前实际：未知（读取失败）。'));
+          nodes.devBadge.setAttribute('title', subDevTitle);
+          nodes.devBadge.setAttribute('aria-label', subDevTitle);
+        } else {
+          nodes.devBadge.disabled = false;
+          nodes.devBadge.textContent = devOn ? '开发者：开' : '开发者：关';
+          var devTitle = '当前会话开发者模式：' + (devOn ? '开启' : '关闭') + '；点击切换（仅影响当前会话）';
+          nodes.devBadge.setAttribute('title', devTitle);
+          nodes.devBadge.setAttribute('aria-label', devTitle);
+        }
       }
       var modelText;
       var modelShort;
@@ -2169,6 +2461,7 @@
         if (destroyed || token !== state.projectionToken || state.activeId !== id) return;
         if (!proj) { await handleSessionMissing(id); return; }
         state.projection = proj;
+        if (proj.session && proj.session.id) ensureSubagentSettings(proj.session.id);
         if (proj.session && proj.session.parentSessionId) {
           var teamRootId = String(proj.session.rootSessionId || proj.session.parentSessionId);
           if (teamRootId) ensureTeamRootCache(teamRootId);
@@ -2287,6 +2580,7 @@
         renderSessionsList();
         renderAllUI();
       }
+      ensureSubagentSettings(id, { force: true });
       await loadActiveProjection({ scrollBottom: true });
     }
 
@@ -3521,9 +3815,8 @@
         return;
       }
       var activeSession = activeSessionRecord();
-      if (activeSession && (activeSession.parentSessionId || (Number(activeSession.depth) || 0) > 0 ||
-          (activeSession.meta && activeSession.meta.subagent))) {
-        notify('子代理/队友会话始终禁用开发者模式', 'warn');
+      if (activeSession && isSubagentSessionRecord(activeSession)) {
+        notify('子代理/队友会话不能自行切换开发者模式：默认不继承，需由队长会话开启开发者模式并勾选“允许子代理继承开发者模式”', 'warn');
         return;
       }
       if (activeSession && activeSession.archived === true) {
@@ -3542,8 +3835,8 @@
       var ok = await hostModal({
         title: next ? '开启当前会话的开发者模式' : '关闭当前会话的开发者模式',
         message: next
-          ? '开启后，仅当前这一个会话生效（会话级持久化，刷新后恢复；其他会话不受影响）：当前会话的根/普通 Agent 的工具列表会出现“宿主顶层执行”，子代理/队友始终不能使用且不继承。它会执行 Agent 生成的 JS 在宿主页顶层 window，可直接访问/修改宿主 DOM、localStorage、IndexedDB、同源 iframe，并且可能读到该 origin 的 Provider Key、改坏宿主 UI；同步死循环只能刷新。默认的隐藏 sandbox 仍然保留。\n\n每轮 run 在开始时固定工具/执行白名单，运行中切换从下一轮 run 生效；顶层执行仍需经过 devtool 现有审批/审计策略（confirm 弹窗、readonly 拒绝、auto 自动放行）。只在确实需要探测宿主或控制宿主 UI 时开启；可随时在当前会话的信息条芯片或会话控制里关闭。'
-          : '关闭后，仅当前会话生效：当前会话的 Agent 将不能再宿主顶层执行，下一次 run 的工具列表不再包含“宿主顶层执行”；其他会话的开关不受影响。后续代码回到默认隐藏 sandbox。',
+          ? '开启后，仅当前这一个会话生效（会话级持久化，刷新后恢复；其他会话不受影响）：当前会话的根/普通 Agent 的工具列表会出现“宿主顶层执行”。子代理/队友默认不继承；只有在队长会话开启开发者模式并勾选“允许子代理继承开发者模式”后，子代理才能使用（已有子代理在下一轮 run 生效，已结束的需先被消息唤醒；仍走现有审批/审计），子代理不能自行开启/修改。它会执行 Agent 生成的 JS 在宿主页顶层 window，可直接访问/修改宿主 DOM、localStorage、IndexedDB、同源 iframe，并且可能读到该 origin 的 Provider Key、改坏宿主 UI；同步死循环只能刷新。默认的隐藏 sandbox 仍然保留。\n\n每轮 run 在开始时固定工具/执行白名单，运行中切换从下一轮 run 生效；顶层执行仍需经过 devtool 现有审批/审计策略（confirm 弹窗、readonly 拒绝、auto 自动放行）。只在确实需要探测宿主或控制宿主 UI 时开启；可随时在当前会话的信息条芯片或会话控制里关闭。'
+          : '关闭后，仅当前会话生效：当前会话的 Agent 将不能再宿主顶层执行，下一次 run 的工具列表不再包含“宿主顶层执行”；其他会话的开关不受影响。子代理默认不继承，仅在队长会话开启开发者模式并勾选允许继承后才可用；关闭本会话开发者模式后子代理也不可用。后续代码回到默认隐藏 sandbox。',
         confirmText: next ? '确认开启当前会话开发者模式' : '关闭当前会话开发者模式',
         cancelText: '取消',
         danger: true
@@ -3582,6 +3875,8 @@
             ? '当前会话的开发者模式已开启（仅当前会话；刷新后恢复）。'
             : '当前会话的开发者模式已关闭（仅当前会话）。'
         };
+        // 开发者模式变化会影响子代理继承的 effectiveDeveloperMode，刷新会话控制显示。
+        ensureSubagentSettings(sessionId, { force: true });
         notify(next ? '当前会话的开发者模式已开启' : '当前会话的开发者模式已关闭', 'ok');
         if (state.open) updateHeader();
       } catch (e) {
@@ -5629,13 +5924,16 @@
       var sess = (proj && proj.session) ? proj.session : null;
       var isSubSession = !!(sess && (sess.parentSessionId ||
         String(sess.rootSessionId || sess.id || '') !== String(sess.id || '')));
+      var subSid = String((sess && sess.id) || id || '');
+      var subEntry = subSid ? state.subagentSettings[subSid] : null;
+      var subData = (subEntry && subEntry.loaded && subEntry.data) ? subEntry.data : null;
       var sc = el('div', 'ag-task-section ag-session-control');
       var sh = el('div', 'ag-task-head');
       sh.appendChild(el('span', '', '会话控制'));
       sh.appendChild(el('span', 'ag-pill', isSubSession ? '队友会话' : '当前会话'));
       sc.appendChild(sh);
       sc.appendChild(el('div', 'ag-scope-banner session',
-        '会话级：以下上下文压缩、项目指令状态与开发者模式只作用于当前会话（开发者模式仅根/普通会话，子代理/队友始终禁用）；工作区绑定也只影响当前会话。'));
+        '会话级：以下上下文压缩、项目指令状态、子代理执行与开发者模式只作用于当前会话。开发者模式默认不继承：根/普通会话可开启；子代理需由队长会话开启开发者模式并勾选允许继承，且子代理不能自行开启/修改；工作区绑定也只影响当前会话。'));
       if (state.sessionMsg && state.sessionMsg.text) {
         sc.appendChild(el('div', 'ag-settings-msg ' + (state.sessionMsg.kind || 'warn'), state.sessionMsg.text));
       }
@@ -5671,27 +5969,165 @@
       agBlock.appendChild(el('span', 'ag-field-hint', '工作区根 /AGENTS.md 由文件树编辑；全局 AGENTS.md 在「设置」编辑。工作区文件变化会在下一次请求自动生效；「刷新状态」只重新检查，不改文件。'));
       sc.appendChild(agBlock);
 
-      // 开发者模式（会话级，session.meta.developerMode；仅当前会话有效，子代理/队友始终禁用）
+      // 开发者模式（会话级，session.meta.developerMode；仅当前会话有效；子代理默认不继承，需队长显式允许）
       var devBlock = el('div', 'ag-field ag-session-block');
       devBlock.appendChild(el('span', 'ag-field-label', '开发者模式（当前会话）'));
       var devOn = sessionDeveloperModeOn(proj.session);
       var devStatusText;
       if (isSubSession) {
-        devStatusText = '这是子代理/队友会话：开发者模式始终禁用，不继承父会话或其他会话的开关，不能使用宿主顶层执行。';
+        var effDevText = subData
+          ? ('当前实际：' + (subData.effectiveDeveloperMode ? '可用（宿主顶层执行）' : '不可用'))
+          : (subEntry && subEntry.loading ? '当前实际：读取中…' : '当前实际：未知（读取失败）');
+        devStatusText = '这是子代理/队友会话：开发者模式默认不继承；队长会话开启开发者模式并勾选“允许子代理继承开发者模式”后，本会话才能使用宿主顶层执行（仍走现有审批/审计）；子代理不能自行开启/修改。' + effDevText + '。';
       } else {
         devStatusText = devOn
-          ? '当前会话的开发者模式已开启：仅这个会话的根/普通 Agent 可在宿主页顶层执行 JS（每轮 run 固定工具/执行白名单），其他会话互不影响；子代理/队友不能使用；默认 sandbox 仍保留。关闭后下一轮 run 撤回顶层执行工具；AI 不能自行关闭。'
-          : '当前会话的开发者模式未开启（仅影响当前会话，其他会话互不影响）；默认生成代码只在隔离的预览环境中运行。';
+          ? '当前会话的开发者模式已开启：仅这个会话的根/普通 Agent 可在宿主页顶层执行 JS（每轮 run 固定工具/执行白名单），其他会话互不影响；子代理默认不继承，只有下方勾选“允许子代理继承开发者模式”后子代理才能使用（已结束的需唤醒后下一轮生效）；默认 sandbox 仍保留。关闭后下一轮 run 撤回顶层执行工具；AI 不能自行关闭。'
+          : '当前会话的开发者模式未开启（仅影响当前会话，其他会话互不影响）；默认生成代码只在隔离的预览环境中运行。子代理默认不继承开发者模式；如要子代理使用，需先开启当前会话开发者模式，并在下方“子代理执行”里勾选允许继承。';
       }
       var devStatus = el('div', 'ag-field-hint' + (devOn ? ' warn' : ''), devStatusText);
       devBlock.appendChild(devStatus);
       var devBtn = button(state.settingsBusy === 'devmode' ? '切换中…' : (devOn ? '关闭当前会话的开发者模式' : '启用当前会话的开发者模式'), 'ag-btn', 'developer-mode-toggle');
       if (!devOn) devBtn.classList.add('danger');
-      devBtn.disabled = isSubSession || busy || !loaded || state.settingsBusy === 'devmode';
-      devBtn.setAttribute('title', isSubSession ? '子代理/队友始终禁用' : '仅作用于当前会话（会话级持久化）');
+      devBtn.disabled = isSubSession || busy || !!state.subagentBusy || !loaded || state.settingsBusy === 'devmode';
+      devBtn.setAttribute('title', isSubSession ? '子代理/队友会话不能自行切换（开发者模式默认不继承，由队长会话控制）' : '仅作用于当前会话（会话级持久化）');
       devBlock.appendChild(devBtn);
-      devBlock.appendChild(el('span', 'ag-field-hint', '会话级、可撤销（仅影响当前会话，不是全局/当前页面开关；刷新后按会话 meta 恢复）。开启后当前会话的 Agent 会出现“宿主顶层执行”工具：可执行 JS 操作当前宿主页顶层 DOM、localStorage、IndexedDB（包括该 origin 的 Provider Key），并可能改坏 UI；同步死循环只能刷新。每轮 run 开始时固定工具/执行白名单，运行中切换从下一轮生效；顶层执行仍需经过 devtool 现有审批/审计策略。仅当确实需要宿主探测或控制宿主 UI 时开启；用完请用户在当前会话的信息条芯片或会话控制里关闭；子代理/队友始终不可用。'));
+      devBlock.appendChild(el('span', 'ag-field-hint', '会话级、可撤销（仅影响当前会话，不是全局/当前页面开关；刷新后按会话 meta 恢复）。开启后当前会话的 Agent 会出现“宿主顶层执行”工具：可执行 JS 操作当前宿主页顶层 DOM、localStorage、IndexedDB（包括该 origin 的 Provider Key），并可能改坏 UI；同步死循环只能刷新。每轮 run 开始时固定工具/执行白名单，运行中切换从下一轮生效；顶层执行仍需经过 devtool 现有审批/审计策略。仅当确实需要宿主探测或控制宿主 UI 时开启；用完请用户在当前会话的信息条芯片或会话控制里关闭。子代理默认不继承：需队长会话开启开发者模式并勾选“允许子代理继承开发者模式”，且子代理不能自行开启/修改；开启前会二次确认（高风险）。'));
       sc.appendChild(devBlock);
+
+      // 子代理执行：可选超时上限 + 继承开关；子代理会话只读显示由队长会话控制的生效值。
+      var execBlock = el('div', 'ag-field ag-session-block ag-subagent-exec-block');
+      execBlock.appendChild(el('span', 'ag-field-label', '子代理执行'));
+      if (isSubSession) {
+        execBlock.appendChild(el('div', 'ag-field-hint', '子代理执行：由队长会话控制（只读）；子代理不能自行开启/修改。'));
+        if (subData) {
+          execBlock.appendChild(el('div', 'ag-subagent-exec-values',
+            '生效超时上限：' + H().formatTimeLimit(subData.timeLimitMs) +
+            ' · 允许继承此上限：' + (subData.inheritTimeLimit ? '是' : '否') +
+            ' · 允许继承开发者模式：' + (subData.inheritDeveloperMode ? '是' : '否') +
+            ' · 当前开发者模式：' + (subData.effectiveDeveloperMode ? '可用' : '不可用')));
+        } else if (subEntry && subEntry.loading) {
+          execBlock.appendChild(el('div', 'ag-field-hint', '正在读取子代理执行设置…'));
+        } else {
+          execBlock.appendChild(el('div', 'ag-field-hint warn',
+            '子代理执行设置读取失败/未知' + (subEntry && subEntry.error ? '：' + fmtError(subEntry.error) : '') + '（不影响当前会话使用）'));
+        }
+        if (!subData && !(subEntry && subEntry.loading)) {
+          var retryExec = button('重试读取', 'ag-btn mini', 'subagent-settings-retry');
+          retryExec.setAttribute('data-ag-id', subSid);
+          execBlock.appendChild(retryExec);
+        }
+      } else if (!subEntry) {
+        execBlock.appendChild(el('div', 'ag-field-hint', '正在读取子代理执行设置…'));
+        later(function () {
+          if (!destroyed) ensureSubagentSettings(subSid);
+        }, 0);
+      } else if (!subData) {
+        if (subEntry.error) {
+          execBlock.appendChild(el('div', 'ag-field-hint warn',
+            '读取子代理执行设置失败：' + fmtError(subEntry.error)));
+          var retryExec2 = button('重试读取', 'ag-btn mini', 'subagent-settings-retry');
+          retryExec2.setAttribute('data-ag-id', subSid);
+          execBlock.appendChild(retryExec2);
+        } else {
+          execBlock.appendChild(el('div', 'ag-field-hint', '正在读取子代理执行设置…'));
+        }
+      } else {
+        var subInfo = subData;
+        var curMs = finiteNumber(subInfo.timeLimitMs);
+        if (curMs === null || curMs < 0) curMs = 0;
+        var presetMs = [0, 300000, 900000, 1800000, 3600000, 7200000];
+        var subDraft = state.subagentDraft[subSid] || null;
+        var mode = subDraft
+          ? String(subDraft.mode)
+          : (presetMs.indexOf(curMs) >= 0 ? String(curMs) : 'custom');
+        var customVal = subDraft
+          ? String(subDraft.custom == null ? '' : subDraft.custom)
+          : (curMs > 0 ? String(Math.round(curMs / 60000)) : '0');
+        execBlock.appendChild(el('div', 'ag-subagent-exec-current',
+          '当前生效：超时上限 ' + H().formatTimeLimit(curMs) +
+          ' · 允许继承此上限：' + (subInfo.inheritTimeLimit ? '是' : '否') +
+          ' · 允许继承开发者模式：' + (subInfo.inheritDeveloperMode ? '是' : '否') +
+          ' · 当前会话开发者模式：' + (subInfo.effectiveDeveloperMode ? '开' : '关') +
+          (subEntry && subEntry.loading ? '（正在刷新…）' : '')));
+        execBlock.appendChild(el('span', 'ag-field-hint',
+          '时间上限影响当前会话后续新派生的子代理；开发者模式继承对已有子代理在其下一轮 run 生效（已结束的需先唤醒；不会自动重启）。默认不设超时、不继承开发者模式。'));
+
+        var timeField = el('div', 'ag-field');
+        timeField.appendChild(el('span', 'ag-field-label', '子代理时间上限（可选；0 = 不限）'));
+        var timeSelect = el('select', 'ag-select ag-subagent-time-select');
+        timeSelect.setAttribute('aria-label', '子代理执行时间上限');
+        [
+          ['0', '不限（默认）'],
+          ['300000', '5 分钟'],
+          ['900000', '15 分钟'],
+          ['1800000', '30 分钟'],
+          ['3600000', '60 分钟'],
+          ['7200000', '2 小时'],
+          ['custom', '自定义分钟…']
+        ].forEach(function (pair) {
+          var opt = el('option', '', pair[1]);
+          opt.value = pair[0];
+          timeSelect.appendChild(opt);
+        });
+        timeSelect.value = mode;
+        if (timeSelect.value !== mode) timeSelect.value = 'custom';
+        timeField.appendChild(timeSelect);
+        var customWrap = el('div', 'ag-subagent-time-custom-wrap');
+        customWrap.hidden = timeSelect.value !== 'custom';
+        var customInput = buildSettingsInput('number', '自定义分钟（0 = 不限，最大 1440）', { inputmode: 'numeric', min: 0, max: 1440, step: 1 });
+        customInput.className = 'ag-subagent-time-custom';
+        customInput.setAttribute('aria-label', '自定义子代理超时分钟');
+        customInput.value = customVal;
+        customWrap.appendChild(customInput);
+        customWrap.appendChild(el('span', 'ag-field-hint', '整数分钟 0..1440；0 = 不限，24 小时 = 1440 分钟。'));
+        timeField.appendChild(customWrap);
+        var timeActions = el('div', 'ag-ws-actions');
+        var timeSave = button(state.subagentBusy === 'time' ? '保存中…' : '保存时间上限', 'ag-btn mini primary', 'subagent-time-save');
+        timeSave.setAttribute('data-ag-id', subSid);
+        timeSave.disabled = !!state.subagentBusy || busy;
+        timeActions.appendChild(timeSave);
+        timeField.appendChild(timeActions);
+        timeField.appendChild(el('span', 'ag-field-hint', '保存后对新派生的子代理生效；已启动的子代理不受影响。生产默认不设超时，最大 24 小时。'));
+        timeSelect.addEventListener('change', function () {
+          state.subagentDraft[subSid] = { mode: timeSelect.value, custom: customInput.value };
+          customWrap.hidden = timeSelect.value !== 'custom';
+        });
+        customInput.addEventListener('input', function () {
+          state.subagentDraft[subSid] = { mode: timeSelect.value, custom: customInput.value };
+        });
+        execBlock.appendChild(timeField);
+
+        var inheritTimeRow = el('label', 'ag-check-field');
+        var inheritTimeInput = el('input');
+        inheritTimeInput.type = 'checkbox';
+        inheritTimeInput.checked = subInfo.inheritTimeLimit === true;
+        inheritTimeInput.disabled = !!state.subagentBusy || busy;
+        inheritTimeInput.setAttribute('aria-label', '允许子代理继承此上限');
+        inheritTimeInput.addEventListener('change', function () {
+          setSubagentInheritOption(subSid, 'inheritTimeLimit', inheritTimeInput.checked);
+        });
+        inheritTimeRow.appendChild(inheritTimeInput);
+        inheritTimeRow.appendChild(el('span', '', '允许子代理继承此上限（供子代理再派生子代理）'));
+        execBlock.appendChild(inheritTimeRow);
+        execBlock.appendChild(el('span', 'ag-field-hint',
+          '默认关；切换即保存。说明：当前 maxDepth=1 时子代理通常不能再派生子代理，通常用不到，但设置保留供后续层级使用。'));
+
+        var inheritDevRow = el('label', 'ag-check-field ag-check-danger');
+        var inheritDevInput = el('input');
+        inheritDevInput.type = 'checkbox';
+        inheritDevInput.checked = subInfo.inheritDeveloperMode === true;
+        inheritDevInput.disabled = !!state.subagentBusy || busy;
+        inheritDevInput.setAttribute('aria-label', '允许子代理继承开发者模式');
+        inheritDevInput.addEventListener('change', function () {
+          setSubagentInheritOption(subSid, 'inheritDeveloperMode', inheritDevInput.checked);
+        });
+        inheritDevRow.appendChild(inheritDevInput);
+        inheritDevRow.appendChild(el('span', '', '允许子代理继承开发者模式（宿主顶层执行）'));
+        execBlock.appendChild(inheritDevRow);
+        execBlock.appendChild(el('span', 'ag-field-hint warn',
+          '这是高风险权限：子代理可访问宿主 DOM / localStorage / IndexedDB（含该 origin 的数据，可能包括 Provider Key），并可能改坏宿主 UI；默认不继承。仅当当前会话开发者模式开启时有效；开启后子代理会获得 runtime_topEval，且仍走现有审批/审计；开启前会二次确认，切换即保存。注意：子代理不能替用户确认审批；审批策略为 confirm 时，子代理的 runtime_topEval 会被自动拒绝，需要把审批策略切为 auto 才能实际执行（readonly 也会拒绝）。'));
+      }
+      sc.appendChild(execBlock);
 
       // 工作区由用户唯一控制：会话控制里只做只读指引，不提供“允许 Agent 切换工作区”的入口。
       sc.appendChild(el('div', 'ag-field-hint',
@@ -5940,17 +6376,21 @@
           var saError = (sa.error && typeof sa.error === 'object') ? sa.error : null;
           var saInterrupted = !!(saError && saError.reason === 'interrupted');
           var saBudgetExceeded = sa.budgetExceeded === true || !!(saError && saError.reason === 'token_budget');
+          var saTimeout = sa.timeoutTriggered === true || sa.timedOut === true || !!(saError && saError.reason === 'timeout');
+          var saTimeBudget = finiteNumber(sa.timeBudgetMs);
+          if (saTimeBudget === null) saTimeBudget = 0; // 旧事件没有该字段，等价于未设超时（不限）
           var saHasResult = sa.hasResult === true || !!(sa.resultSummary && String(sa.resultSummary).trim());
           var saBudgetWithResult = saBudgetExceeded && saHasResult;
           var stateLabel = saState === 'done' ? '已完成'
-            : (saState === 'error' ? (saInterrupted ? '已中断' : (saBudgetExceeded ? (saBudgetWithResult ? '预算超限（有结果）' : '预算超限') : '失败'))
-              : (saState === 'cancelled' ? '已取消'
+            : (saState === 'error' ? (saTimeout ? '执行超时' : (saInterrupted ? '已中断' : (saBudgetExceeded ? (saBudgetWithResult ? '预算超限（有结果）' : '预算超限') : '失败')))
+              : (saState === 'cancelled' ? (saTimeout ? '已停止（超时）' : '已取消')
                 : (saState === 'running' ? '运行中' : '排队中')));
           var statePill = saState === 'done' ? 'ok'
             : (saState === 'error' ? (saInterrupted || saBudgetWithResult ? 'warn' : 'error')
               : (saState === 'cancelled' ? 'warn'
                 : (saState === 'running' ? 'run' : '')));
-          var card = el('div', 'ag-subagent-card state-' + saState + (saBudgetWithResult ? ' state-warn' : ''));
+          var card = el('div', 'ag-subagent-card state-' + saState +
+            (saBudgetWithResult || (saTimeout && saState === 'cancelled') ? ' state-warn' : ''));
           var chead = el('div', 'ag-task-head');
           chead.appendChild(el('span', 'ag-subagent-title', sa.title || sa.agentId || sa.jobId || '子代理'));
           chead.appendChild(el('span', 'ag-pill ' + statePill, stateLabel));
@@ -5958,6 +6398,10 @@
           var smeta = el('div', 'ag-subagent-meta');
           smeta.appendChild(el('span', 'ag-pill', (sa.mode || 'spawn') === 'fork' ? 'fork' : 'spawn'));
           if (sa.agentId) smeta.appendChild(el('span', 'ag-pill', String(sa.agentId).slice(0, 28)));
+          var timeLimitPill = el('span', 'ag-pill',
+            '时间上限 ' + (saTimeBudget > 0 ? H().formatTimeLimit(saTimeBudget) : '不限'));
+          timeLimitPill.title = '子代理执行时间上限（timeBudgetMs）；0 = 不限，未设置超时';
+          smeta.appendChild(timeLimitPill);
           var turns = finiteNumber(sa.turns);
           var susage = sa.usage && sa.usage.session ? sa.usage.session : sa.usage;
           var usageInfo = (susage && typeof susage === 'object' && typeof AG.usageBudgetBreakdown === 'function')
@@ -6064,6 +6508,12 @@
             if (budgetEffective) budgetWarn += ' 预算按有效口径（未命中缓存输入 + 输出）计算。';
             if (saError && saError.message) budgetWarn += ' ' + String(saError.message);
             card.appendChild(el('div', 'ag-subagent-warn', budgetWarn));
+          } else if (saTimeout) {
+            var timeoutWarn = '执行超时：超过时间上限 ' +
+              (saTimeBudget !== null && saTimeBudget > 0 ? H().formatTimeLimit(saTimeBudget) : '（未设置/不限）') +
+              '，子代理已停止。';
+            if (saError && saError.message) timeoutWarn += ' ' + String(saError.message);
+            card.appendChild(el('div', 'ag-subagent-warn', timeoutWarn));
           } else if (sa.error) {
             card.appendChild(el('div', 'ag-subagent-error', fmtError(sa.error)));
           }
@@ -7269,7 +7719,11 @@
           break;
         case 'open-session-control':
           if (state.panel === 'controls') closePanel();
-          else { showPanel('controls'); refreshInstructionsStatus(); }
+          else {
+            showPanel('controls');
+            refreshInstructionsStatus();
+            if (state.activeId) ensureSubagentSettings(state.activeId, { force: true });
+          }
           break;
         case 'open-usage':
           if (state.panel === 'usage') closePanel();
@@ -7385,6 +7839,18 @@
           break;
         case 'developer-mode-toggle':
           toggleDeveloperMode();
+          break;
+        case 'subagent-time-save': {
+          var execBlockEl = actionEl.closest ? actionEl.closest('.ag-subagent-exec-block') : null;
+          var timeSelEl = execBlockEl ? execBlockEl.querySelector('.ag-subagent-time-select') : null;
+          var timeCustomEl = execBlockEl ? execBlockEl.querySelector('.ag-subagent-time-custom') : null;
+          saveSubagentTimeLimit(id || state.activeId,
+            timeSelEl ? timeSelEl.value : '',
+            timeCustomEl ? timeCustomEl.value : '');
+          break;
+        }
+        case 'subagent-settings-retry':
+          ensureSubagentSettings(id || state.activeId, { force: true });
           break;
         case 'context-compact':
           if (actionEl && actionEl.getAttribute('data-compact-quick') === '1' && armCompactQuick()) break;

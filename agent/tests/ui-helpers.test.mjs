@@ -291,6 +291,51 @@ test('UI 样式已导出，且不引用外部字体/CDN', () => {
   assert.ok(AG.AGENT_UI_STYLES.includes('env(safe-area-inset-bottom'));
 });
 
+/* ------------------------- 子代理执行时间上限 ------------------------- */
+
+test('formatTimeLimit: 0/非法值显示不限，分钟/小时友好格式化', () => {
+  assert.equal(H.formatTimeLimit(0), '不限');
+  assert.equal(H.formatTimeLimit(-1), '不限');
+  assert.equal(H.formatTimeLimit(null), '不限');
+  assert.equal(H.formatTimeLimit('abc'), '不限');
+  assert.equal(H.formatTimeLimit(500), '500ms');
+  assert.equal(H.formatTimeLimit(300000), '5 分钟');
+  assert.equal(H.formatTimeLimit(3600000), '1 小时');
+  assert.equal(H.formatTimeLimit(5400000), '1 小时 30 分钟');
+  assert.equal(H.formatTimeLimit(86400000), '24 小时');
+});
+
+test('parseSubagentTimeLimitMinutes: 整数 0..1440，0=不限，非法报错', () => {
+  const zero = H.parseSubagentTimeLimitMinutes('0');
+  assert.equal(zero.ok, true);
+  assert.equal(zero.minutes, 0);
+  assert.equal(zero.timeLimitMs, 0);
+  const five = H.parseSubagentTimeLimitMinutes('5');
+  assert.equal(five.ok, true);
+  assert.equal(five.minutes, 5);
+  assert.equal(five.timeLimitMs, 300000);
+  const max = H.parseSubagentTimeLimitMinutes('1440');
+  assert.equal(max.ok, true);
+  assert.equal(max.minutes, 1440);
+  assert.equal(max.timeLimitMs, 86400000);
+  assert.equal(H.parseSubagentTimeLimitMinutes('').ok, false);
+  assert.equal(H.parseSubagentTimeLimitMinutes('1.5').ok, false);
+  assert.equal(H.parseSubagentTimeLimitMinutes('-1').ok, false);
+  assert.equal(H.parseSubagentTimeLimitMinutes('1441').ok, false);
+  assert.equal(H.parseSubagentTimeLimitMinutes('abc').ok, false);
+});
+
+test('validateSubagentTimeLimitMs: 只允许 0 或 1000..86400000 的整数毫秒', () => {
+  assert.equal(H.validateSubagentTimeLimitMs(0).ok, true);
+  assert.equal(H.validateSubagentTimeLimitMs(1000).ok, true);
+  assert.equal(H.validateSubagentTimeLimitMs(86400000).ok, true);
+  assert.equal(H.validateSubagentTimeLimitMs(500).ok, false);
+  assert.equal(H.validateSubagentTimeLimitMs(-1).ok, false);
+  assert.equal(H.validateSubagentTimeLimitMs(86400001).ok, false);
+  assert.equal(H.validateSubagentTimeLimitMs(1000.5).ok, false);
+  assert.equal(H.validateSubagentTimeLimitMs('x').ok, false);
+});
+
 test('Agent FAB 在左侧，位于 devtool 按钮下方且样式对齐', () => {
   const css = AG.AGENT_UI_STYLES;
   const start = css.indexOf('.ag-fab {');

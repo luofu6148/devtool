@@ -33,7 +33,7 @@ test('prompt 2.5.1: 预览交互 AI 不可见；preview_show → ask_user；ask_
   assert.match(prompt, /没有就用本节规则，不假设文件存在/);
   assert.match(prompt, /不是 skill\/协议/);
   // 只加规则，不改安全/开发者模式语义：关键既有边界仍在。
-  assert.match(prompt, /子代理始终禁用/);
+  assert.match(prompt, /子代理\/队友默认不继承/);
   assert.match(prompt, /不要尝试用 sandbox_run/);
   assert.match(prompt, /不要靠 import\/require\/fetch/);
 });

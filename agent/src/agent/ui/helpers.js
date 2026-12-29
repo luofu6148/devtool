@@ -398,7 +398,10 @@
 
   /*
    * 会话级开发者模式有效状态（与 service/loop 同口径）：
-   * 只看 session.meta.developerMode；归档会话、子代理/队友会话永远视为关闭。
+   * 只看根/普通会话的 session.meta.developerMode；归档会话视为关闭。
+   * 子代理/队友默认不继承：只有在队长会话开启开发者模式并勾选
+   * “允许子代理继承开发者模式”后，才由运行时 getSubagentSettings 给出
+   * effectiveDeveloperMode（本纯函数不猜测继承值，始终对子代理返回 false）。
    * 仅用于 UI 显示/确认，真正执行由每轮 run 白名单与 registry 执行门保证。
    */
   function developerModeForSession(session) {
@@ -413,6 +416,57 @@
   }
 
   /* -------------------------------- 格式化 -------------------------------- */
+
+  /*
+   * 子代理执行时间上限（与后端 session.meta.subagentTimeLimitMs 同口径）：
+   * - 0 表示不限（默认）；
+   * - 自定义按整数分钟：0..1440（1440 分钟 = 24 小时）；
+   * - 提交的实际毫秒值只能是 0，或 1000..86400000（分钟输入实际最小 60000）。
+   */
+  var SUBAGENT_TIME_LIMIT_MAX_MINUTES = 1440;
+  var SUBAGENT_TIME_LIMIT_MAX_MS = 86400000;
+
+  function parseSubagentTimeLimitMinutes(value) {
+    var raw = String(value == null ? '' : value).trim();
+    if (!/^\d{1,4}$/.test(raw)) {
+      return { ok: false, error: '请输入 0..1440 的整数分钟（0 = 不限）' };
+    }
+    var minutes = parseInt(raw, 10);
+    if (!isFinite(minutes) || minutes < 0 || minutes > SUBAGENT_TIME_LIMIT_MAX_MINUTES) {
+      return { ok: false, error: '请输入 0..1440 的整数分钟（0 = 不限）' };
+    }
+    return { ok: true, minutes: minutes, timeLimitMs: minutes === 0 ? 0 : minutes * 60000 };
+  }
+
+  function validateSubagentTimeLimitMs(value) {
+    var n = Number(value);
+    if (!isFinite(n) || Math.floor(n) !== n) {
+      return { ok: false, error: '时间上限必须是整数毫秒' };
+    }
+    if (n < 0 || n > SUBAGENT_TIME_LIMIT_MAX_MS) {
+      return { ok: false, error: '时间上限必须在 0..86400000 毫秒之间（0 = 不限）' };
+    }
+    if (n !== 0 && n < 1000) {
+      return { ok: false, error: '时间上限只能是 0（不限）或至少 1000 毫秒' };
+    }
+    return { ok: true, timeLimitMs: n };
+  }
+
+  // 超时上限显示：0/负数/空 = “不限”；否则按小时/分钟/秒格式化。
+  function formatTimeLimit(ms) {
+    var n = Number(ms);
+    if (!isFinite(n) || n <= 0) return '不限';
+    if (n < 60000) return formatDuration(n);
+    var totalSec = Math.round(n / 1000);
+    var h = Math.floor(totalSec / 3600);
+    var m = Math.floor((totalSec % 3600) / 60);
+    var s = totalSec % 60;
+    if (s === 0 && h > 0 && m === 0) return h + ' 小时';
+    if (s === 0 && h === 0) return m + ' 分钟';
+    if (s === 0) return h + ' 小时 ' + m + ' 分钟';
+    if (h === 0) return m + ' 分钟 ' + s + ' 秒';
+    return h + ' 小时 ' + m + ' 分钟 ' + s + ' 秒';
+  }
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
 
@@ -491,6 +545,9 @@
     toolStatusGlyph: toolStatusGlyph,
     isVisibleMessage: isVisibleMessage,
     developerModeForSession: developerModeForSession,
+    parseSubagentTimeLimitMinutes: parseSubagentTimeLimitMinutes,
+    validateSubagentTimeLimitMs: validateSubagentTimeLimitMs,
+    formatTimeLimit: formatTimeLimit,
     formatRelativeTime: formatRelativeTime,
     formatTokens: formatTokens,
     usageTokens: usageTokens,

@@ -22,7 +22,7 @@
         title: '启动子代理（新上下文）',
         group: '子代理',
         risk: 'write',
-        description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史，也看不到父会话当前回合；按自己的上下文/预算运行。完成后父会话收到摘要。',
+        description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史，也看不到父会话当前回合；按自己的上下文/预算运行。完成后父会话收到摘要；开发者模式默认不继承（仅队长会话开启且允许继承时可用 runtime_topEval）。',
         input: {
           type: 'object',
           properties: {
@@ -46,7 +46,7 @@
         title: '启动子代理（继承父历史投影）',
         group: '子代理',
         risk: 'write',
-        description: '启动一个继承父会话历史投影的子代理。它只继承父会话到已完成边界的压缩投影；不包含父会话当前进行中的回合，也看不到父当前工具调用之后的新内容。按自己的上下文/预算继续。',
+        description: '启动一个继承父会话历史投影的子代理。它只继承父会话到已完成边界的压缩投影；不包含父会话当前进行中的回合，也看不到父当前工具调用之后的新内容。按自己的上下文/预算继续；开发者模式默认不继承。',
         input: {
           type: 'object',
           properties: {
@@ -87,6 +87,46 @@
             to: args.to,
             content: args.content
           });
+        }
+      },
+      {
+        id: 'subagent.stop',
+        title: '手动停止子代理',
+        group: '子代理',
+        risk: 'write',
+        description: '手动停止当前会话直接发起的子代理/队友任务（立即截断，不是自动超时；超时由用户设置的子代理时间上限控制，默认不设）。只允许父会话停止自己的直接子代理。停止后纯 job/队友通知不会自动唤醒它；补充信息继续用 send_message（新一轮 run 恢复），用户也可在 UI 直接发消息。',
+        input: {
+          type: 'object',
+          properties: {
+            jobId: { type: 'string', minLength: 1, maxLength: 160, description: '要停止的子代理 jobId' }
+          },
+          required: ['jobId'],
+          additionalProperties: false
+        },
+        run: async function (args, ctx) {
+          args = args || {};
+          var manager = requireManager(ref);
+          var parentSessionId = ctx && ctx.sessionId;
+          if (!parentSessionId) {
+            throw AG.makeError(AG.ERR.EINVAL, 'subagent.stop 需要父会话 id', { reason: 'parent_missing' });
+          }
+          var jobId = args.jobId;
+          if (typeof jobId !== 'string' || !jobId.trim()) {
+            throw AG.makeError(AG.ERR.EINVAL, 'subagent.stop 需要 jobId', { reason: 'job_missing' });
+          }
+          var task = manager.getTask(jobId);
+          if (!task) {
+            throw AG.makeError(AG.ERR.ENOENT, '子任务不存在: ' + jobId, {
+              reason: 'job_not_found', jobId: jobId
+            });
+          }
+          if (String(task.parentSessionId) !== String(parentSessionId)) {
+            throw AG.makeError(AG.ERR.EINVAL, '只能停止当前会话的直接子代理', {
+              reason: 'not_parent', jobId: jobId, parentSessionId: task.parentSessionId
+            });
+          }
+          var res = await manager.cancel(jobId, { byModel: true });
+          return Object.assign({ ok: true, jobId: jobId, byModel: true }, res);
         }
       },
       {

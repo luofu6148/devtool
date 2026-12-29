@@ -630,6 +630,131 @@
     check('session control shows agents source/status', q('.ag-controls .ag-session-control').textContent.indexOf('当前工作区：ws-smoke:/（/AGENTS.md）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('工作区 /AGENTS.md：已存在') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('项目指令：仅工作区 /AGENTS.md') >= 0, q('.ag-controls .ag-session-control').textContent);
     check('session control shows context/compaction status', q('.ag-controls .ag-session-control').textContent.indexOf('手动压缩（当前会话）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('上下文：') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('尚无压缩记录') >= 0);
     check('developer mode is session-scoped in session controls', q('.ag-controls .ag-session-control').textContent.indexOf('开发者模式（当前会话）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('当前会话的开发者模式未开启') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('不是全局/当前页面开关') >= 0, q('.ag-controls .ag-session-control').textContent);
+    // 子代理执行：默认不限超时/不继承；选择、校验、保存与高风险二次确认。
+    await waitFor(function () { return q('.ag-controls .ag-subagent-exec-current'); }, 3000, 'root subagent exec settings loaded');
+    check('root subagent exec block defaults to unlimited/off and is editable',
+      q('.ag-controls .ag-subagent-exec-block') &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('当前生效：超时上限 不限') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承此上限：否') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承开发者模式：否') >= 0 &&
+      q('.ag-controls .ag-subagent-time-select') && q('.ag-controls .ag-subagent-time-select').value === '0' &&
+      !!q('.ag-controls [data-ag-action="subagent-time-save"]') &&
+      qa('.ag-controls .ag-subagent-exec-block input[type="checkbox"]').length === 2,
+      q('.ag-controls .ag-subagent-exec-block').textContent);
+    var subSel1 = q('.ag-controls .ag-subagent-time-select');
+    subSel1.value = 'custom';
+    subSel1.dispatchEvent(new Event('change', { bubbles: true }));
+    var subCustom1 = q('.ag-controls .ag-subagent-time-custom');
+    subCustom1.value = '1441';
+    subCustom1.dispatchEvent(new Event('input', { bubbles: true }));
+    click(q('.ag-controls [data-ag-action="subagent-time-save"]'));
+    await waitFor(function () {
+      var m = q('.ag-controls .ag-session-control .ag-settings-msg.error');
+      return m && m.textContent.indexOf('0..1440') >= 0;
+    }, 2500, 'subagent time validation error');
+    check('invalid custom time limit shows inline error and does not save',
+      !((await store.getSession(firstId)).meta && (await store.getSession(firstId)).meta.subagentTimeLimitMs) &&
+      q('.ag-controls .ag-subagent-exec-block .ag-subagent-time-custom-wrap').hidden === false,
+      q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent);
+    var subCustom2 = q('.ag-controls .ag-subagent-time-custom');
+    subCustom2.value = '15';
+    subCustom2.dispatchEvent(new Event('input', { bubbles: true }));
+    click(q('.ag-controls [data-ag-action="subagent-time-save"]'));
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      var msg = q('.ag-controls .ag-session-control .ag-settings-msg.ok');
+      return s && s.meta && s.meta.subagentTimeLimitMs === 900000 &&
+        q('.ag-controls .ag-subagent-exec-current') &&
+        q('.ag-controls .ag-subagent-exec-current').textContent.indexOf('当前生效：超时上限 15 分钟') >= 0 &&
+        msg && msg.textContent.indexOf('新派生的子代理生效') >= 0;
+    }, 3500, 'subagent custom time saved');
+    check('save time limit updates session meta and shows new-spawn effective hint',
+      (await store.getSession(firstId)).meta.subagentTimeLimitMs === 900000 &&
+      q('.ag-controls .ag-session-control .ag-settings-msg.ok').textContent.indexOf('新派生的子代理生效') >= 0,
+      q('.ag-controls .ag-session-control .ag-settings-msg.ok').textContent);
+    var subSel2 = q('.ag-controls .ag-subagent-time-select');
+    subSel2.value = '300000';
+    subSel2.dispatchEvent(new Event('change', { bubbles: true }));
+    click(q('.ag-controls [data-ag-action="subagent-time-save"]'));
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      return s && s.meta && s.meta.subagentTimeLimitMs === 300000 &&
+        q('.ag-controls .ag-subagent-exec-current') &&
+        q('.ag-controls .ag-subagent-exec-current').textContent.indexOf('当前生效：超时上限 5 分钟') >= 0;
+    }, 3500, 'subagent preset time saved');
+    check('preset time limit (5 minutes) saves and updates effective value',
+      (await store.getSession(firstId)).meta.subagentTimeLimitMs === 300000 &&
+      q('.ag-controls .ag-subagent-exec-current').textContent.indexOf('当前生效：超时上限 5 分钟') >= 0,
+      q('.ag-controls .ag-subagent-exec-current').textContent);
+    var origSetSubagentSettings = runtime.setSubagentSettings;
+    runtime.setSubagentSettings = async function () {
+      var e = new Error('mock subagent save failure');
+      e.code = 'EIO';
+      throw e;
+    };
+    click(q('.ag-controls [data-ag-action="subagent-time-save"]'));
+    await waitFor(function () {
+      var m = q('.ag-controls .ag-session-control .ag-settings-msg.error');
+      return m && m.textContent.indexOf('保存子代理执行时间上限失败') >= 0 &&
+        m.textContent.indexOf('mock subagent save failure') >= 0;
+    }, 2500, 'subagent time save failure visible');
+    check('time limit save failure is shown and does not change saved meta',
+      (await store.getSession(firstId)).meta.subagentTimeLimitMs === 300000 &&
+      q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent.indexOf('mock subagent save failure') >= 0,
+      q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent);
+    runtime.setSubagentSettings = origSetSubagentSettings;
+    var inheritTimeBox = q('.ag-controls .ag-subagent-exec-block input[aria-label="允许子代理继承此上限"]');
+    click(inheritTimeBox);
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      return s.meta.subagentInheritTimeLimit === true &&
+        q('.ag-controls .ag-subagent-exec-block .ag-check-field input[aria-label="允许子代理继承此上限"]').checked === true &&
+        q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承此上限：是') >= 0;
+    }, 3000, 'inherit time limit on');
+    check('inherit time limit toggle saves immediately', (await store.getSession(firstId)).meta.subagentInheritTimeLimit === true, q('.ag-controls .ag-subagent-exec-block').textContent);
+    click(q('.ag-controls .ag-subagent-exec-block input[aria-label="允许子代理继承此上限"]'));
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      return s.meta.subagentInheritTimeLimit === false &&
+        q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承此上限：否') >= 0;
+    }, 3000, 'inherit time limit off');
+    modalResult = false;
+    var modalsBeforeInherit = modals.length;
+    click(q('.ag-controls .ag-subagent-exec-block .ag-check-field.ag-check-danger input'));
+    await waitFor(function () { return modals.length === modalsBeforeInherit + 1; }, 2500, 'inherit dev confirm modal');
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      var box = q('.ag-controls .ag-subagent-exec-block .ag-check-field.ag-check-danger input');
+      return s.meta.subagentInheritDeveloperMode !== true && box && box.checked === false;
+    }, 3000, 'inherit dev canceled');
+    check('inherit developer mode asks danger modal and cancel does not save',
+      modals[modals.length - 1].danger === true &&
+      modals[modals.length - 1].message.indexOf('高风险权限') >= 0 &&
+      modals[modals.length - 1].message.indexOf('默认不继承') >= 0 &&
+      modals[modals.length - 1].message.indexOf('localStorage') >= 0 &&
+      modals[modals.length - 1].message.indexOf('子代理不能自行开启/修改') >= 0 &&
+      modals[modals.length - 1].message.indexOf('子代理不能替用户确认审批') >= 0 &&
+      modals[modals.length - 1].message.indexOf('审批策略为 confirm 时，子代理的 runtime_topEval 会被自动拒绝') >= 0 &&
+      modals[modals.length - 1].message.indexOf('需要把审批策略切为 auto 才能实际执行（readonly 也会拒绝）') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('子代理不能替用户确认审批') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('readonly 也会拒绝') >= 0 &&
+      (await store.getSession(firstId)).meta.subagentInheritDeveloperMode !== true,
+      modals[modals.length - 1].message);
+    modalResult = true;
+    click(q('.ag-controls .ag-subagent-exec-block .ag-check-field.ag-check-danger input'));
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      return s.meta.subagentInheritDeveloperMode === true &&
+        q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承开发者模式：是') >= 0;
+    }, 3000, 'inherit dev on');
+    check('inherit developer mode confirm saves', (await store.getSession(firstId)).meta.subagentInheritDeveloperMode === true, q('.ag-controls .ag-subagent-exec-block').textContent);
+    click(q('.ag-controls .ag-subagent-exec-block .ag-check-field.ag-check-danger input'));
+    await waitFor(async function () {
+      var s = await store.getSession(firstId);
+      return s.meta.subagentInheritDeveloperMode === false &&
+        q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('允许继承开发者模式：否') >= 0;
+    }, 3000, 'inherit dev off');
+    check('inherit developer mode can be turned off directly', (await store.getSession(firstId)).meta.subagentInheritDeveloperMode === false, q('.ag-controls .ag-subagent-exec-block').textContent);
     check('bottom quickbar compact shortcut enabled when idle and provider ready',
       q('.ag-quickbar [data-ag-action="context-compact"]').disabled === false &&
       q('.ag-quickbar [data-ag-action="context-compact"]').textContent === '压缩上下文' &&
@@ -1059,7 +1184,8 @@
         createdAt: nowIso, startedAt: nowIso, finishedAt: nowIso, durationMs: 5,
         turns: 2, lastRunDurationMs: 1200, totalDurationMs: 3400,
         tokenBudget: 120000, tokensUsed: 44367, tokensRemaining: 75633,
-        budgetExceeded: false, budgetBasis: 'effective', hasResult: true
+        budgetExceeded: false, budgetBasis: 'effective', hasResult: true,
+        timeBudgetMs: 300000, timeoutTriggered: false, timedOut: false
       }
     });
     await store.appendEvent(firstId, {
@@ -1106,7 +1232,9 @@
       type: 'subagent.finished',
       data: {
         jobId: 'job_smoke_legacy', sessionId: null, agentId: 'child-legacy', parentSessionId: firstId,
-        parentAgentId: 'root', mode: 'spawn', title: '旧字段队友', state: 'done', ok: true
+        parentAgentId: 'root', mode: 'spawn', title: '旧字段队友', state: 'error', ok: false,
+        timeBudgetMs: 60000, timeoutTriggered: true, timedOut: true,
+        error: { code: 'ETIMEOUT', message: '子代理执行超过时间上限', reason: 'timeout', timedOut: true }
       }
     });
     var runningStartedAt = new Date(Date.now() - 1500).toISOString();
@@ -1139,6 +1267,18 @@
     check('budget-exceeded card shows effective budget and exhausted remaining', !!budgetCard && budgetCard.textContent.indexOf('有效预算 40,000') >= 0 && budgetCard.textContent.indexOf('有效已用 44,367') >= 0 && budgetCard.textContent.indexOf('有效剩余 0') >= 0 && budgetCard.textContent.indexOf('预算按有效口径') >= 0 && budgetCard.textContent.indexOf('turns 3 (run)') >= 0, budgetCard && budgetCard.textContent);
     check('legacy budget card falls back to old error fields and labels', !!legacyBudgetCard && legacyBudgetCard.textContent.indexOf('预算超限（有结果）') >= 0 && legacyBudgetCard.textContent.indexOf('预算 1,000') >= 0 && legacyBudgetCard.textContent.indexOf('已用 1,200') >= 0 && legacyBudgetCard.textContent.indexOf('剩余 0') >= 0 && legacyBudgetCard.textContent.indexOf('输入(含缓存) 900') >= 0 && legacyBudgetCard.textContent.indexOf('输出 300') >= 0 && legacyBudgetCard.textContent.indexOf('合计 1,200') >= 0 && legacyBudgetCard.textContent.indexOf('有效预算') < 0, legacyBudgetCard && legacyBudgetCard.textContent);
     check('legacy card without new fields shows N/A instead of wrong numbers', !!legacyCard && legacyCard.textContent.indexOf('turns N/A') >= 0 && legacyCard.textContent.indexOf('最后 run N/A') >= 0 && legacyCard.textContent.indexOf('总耗时 N/A') >= 0 && legacyCard.textContent.indexOf('预算') < 0, legacyCard && legacyCard.textContent);
+    check('teammate card shows time limit and unlimited fallback',
+      !!firstCard && firstCard.textContent.indexOf('时间上限 5 分钟') >= 0 &&
+      !!runningCard && runningCard.textContent.indexOf('时间上限 不限') >= 0 &&
+      !!budgetCard && budgetCard.textContent.indexOf('时间上限 不限') >= 0,
+      (firstCard && firstCard.textContent) + ' | ' + (runningCard && runningCard.textContent));
+    check('timed-out teammate card shows timeout state and limit',
+      !!legacyCard && legacyCard.textContent.indexOf('执行超时') >= 0 &&
+      legacyCard.textContent.indexOf('时间上限 1 分钟') >= 0 &&
+      legacyCard.textContent.indexOf('超过时间上限') >= 0 &&
+      !!legacyCard.querySelector('.ag-subagent-warn') &&
+      legacyCard.classList.contains('state-error'),
+      legacyCard && legacyCard.textContent);
     check('running card uses live elapsed for last run instead of 0ms and shows totals/budget', !!runningCard && runningCard.textContent.indexOf('运行中') >= 0 && runningCard.textContent.indexOf('turns 1 (run)') >= 0 && runningCard.textContent.indexOf('requests N/A') >= 0 && runningCard.textContent.indexOf('最后 run ') >= 0 && runningCard.textContent.indexOf('最后 run 0ms') < 0 && runningCard.textContent.indexOf('最后 run N/A') < 0 && runningCard.textContent.indexOf('总耗时 3.0s') >= 0 && runningCard.textContent.indexOf('有效预算 2,000') >= 0 && runningCard.textContent.indexOf('有效已用 100') >= 0 && runningCard.textContent.indexOf('有效剩余 1,900') >= 0, runningCard && runningCard.textContent);
     check('subagent cards draw effective-budget rings only when effective basis exists',
       !!firstCard.querySelector('.ag-budget-ring-row .ag-ring[data-ring="subagent"]') &&
@@ -1235,7 +1375,26 @@
     check('tasks panel closes after team budget ring entry', q('.ag-tasks').hidden === true);
     await openControlsPanel();
     await waitFor(function () { return q('.ag-controls .ag-session-control') && q('.ag-controls .ag-session-control').textContent.indexOf('队友会话') >= 0; }, 3000, 'teammate session control');
-    check('teammate session keeps dev mode disabled (not inherited) and cannot toggle', q('.ag-controls .ag-session-control').textContent.indexOf('这是子代理/队友会话：开发者模式始终禁用') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('不继承') >= 0 && q('.ag-controls [data-ag-action="developer-mode-toggle"]').disabled === true && q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：关' && !q('.ag-controls [data-ag-action="workspace-switch-toggle"]'), q('.ag-controls .ag-session-control').textContent + ' | badge=' + q('.ag-dev-badge').textContent);
+    await waitFor(function () {
+      return q('.ag-controls .ag-subagent-exec-block') &&
+        q('.ag-controls .ag-subagent-exec-block .ag-subagent-exec-values');
+    }, 3000, 'teammate subagent exec settings loaded');
+    check('teammate session dev mode is not inherited by default and cannot toggle',
+      q('.ag-controls .ag-session-control').textContent.indexOf('这是子代理/队友会话：开发者模式默认不继承') >= 0 &&
+      q('.ag-controls .ag-session-control').textContent.indexOf('子代理不能自行开启/修改') >= 0 &&
+      q('.ag-controls [data-ag-action="developer-mode-toggle"]').disabled === true &&
+      q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：关' &&
+      q('.ag-dev-badge').disabled === true &&
+      !q('.ag-controls [data-ag-action="workspace-switch-toggle"]'),
+      q('.ag-controls .ag-session-control').textContent + ' | badge=' + q('.ag-dev-badge').textContent);
+    check('teammate subagent exec is read-only and shows inherited effective values',
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('子代理执行：由队长会话控制') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('生效超时上限：5 分钟') >= 0 &&
+      q('.ag-controls .ag-subagent-exec-block').textContent.indexOf('当前开发者模式：不可用') >= 0 &&
+      !q('.ag-controls [data-ag-action="subagent-time-save"]') &&
+      qa('.ag-controls .ag-subagent-exec-block input[type="checkbox"]').length === 0 &&
+      qa('.ag-controls .ag-subagent-exec-block select').length === 0,
+      q('.ag-controls .ag-subagent-exec-block').textContent);
     await closeControlsPanel();
     // 临时恢复 Provider 以验证子代理会话可用；验证后恢复未配置状态，后续「无 Provider」断言不受影响。
     await runtime.saveProviderConfig({ baseUrl: 'https://example.test/v1', model: 'fake-model' });
