@@ -165,10 +165,12 @@ test('boot: provider supportsImages 同步到 service 与 read_image 工具能�
     baseUrl: 'http://127.0.0.1:9/v1',
     model: 'fake-model',
     supportsImages: true,
+    maxImagesPerRequest: 20,
     maxOutputTokens: 100
   });
   assert.equal(snap.providerReady, true);
   assert.equal(runtime.service.getRuntime().supportsImages, true);
+  assert.equal(runtime.service.getRuntime().maxImagesPerRequest, 20);
   const result = await readImage.run({ path: '/img/a.png' }, {});
   assert.equal(result.ok, true);
   assert.equal(result.data.imageContentInjected, true);
@@ -195,10 +197,12 @@ test('providerManager: DeepSeek 自动 256000/1048576；其他 Provider 不强�
   await pm.reload();
   assert.equal(pm.maxOutputTokens(), null);
   assert.equal(pm.contextWindow(), null);
-  await env.settings.saveProviderConfig({ maxOutputTokens: 8192, contextWindow: 128000 });
+  assert.equal(pm.maxImagesPerRequest(), null);
+  await env.settings.saveProviderConfig({ maxOutputTokens: 8192, contextWindow: 128000, maxImagesPerRequest: 16 });
   await pm.reload();
   assert.equal(pm.maxOutputTokens(), 8192);
   assert.equal(pm.contextWindow(), 128000);
+  assert.equal(pm.maxImagesPerRequest(), 16);
 });
 
 test('providerManager: DeepSeek 思考模式映射 thinking/reasoning_effort；非 DeepSeek 不发送', async () => {

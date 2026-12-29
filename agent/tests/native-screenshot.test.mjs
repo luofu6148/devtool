@@ -693,8 +693,9 @@ test('screenshot_html: waitMs/atMs 透传、动画信息/timing/warnings 提示�
     assert.ok(text.includes('waitMs=800ms（实测等待 834ms）'));
     assert.ok(text.includes('atMs=500ms'));
     assert.ok(text.includes('已暂停并定位到 atMs=500ms（成功 2 个：CSS 1 / WAAPI 1 / SMIL 0）'));
-    assert.ok(text.includes('4 个 image block'));
-    assert.ok(text.includes('MAX_PROVIDER_IMAGES=4'));
+    assert.ok(text.includes('默认 8'));
+    assert.ok(text.includes('1–32'));
+    assert.ok(text.includes('截图调用次数不限'));
     assert.ok(text.includes('read_image'));
   }
   // 无动画：warnings/warning 透传、不报错、仍保存
@@ -890,10 +891,10 @@ test('screenshot_html: 瞬态 capture 自动重试一次；确定性错误不重
   }
 });
 
-test('screenshot_html: waitMs/atMs schema 范围、描述与 prompt 的 4 图上限同步', async () => {
+test('screenshot_html: waitMs/atMs schema 范围、描述与 prompt 的图片上限配置同步', async () => {
   const { registry } = setup();
   const entry = registry.resolve('screenshot_html');
-  for (const s of ['waitMs', 'atMs', 'window.__screenshotSeek', 'MAX_PROVIDER_IMAGES=4', 'read_image', '自动重试', 'EShotFailed', 'Chrome/Chromium 157+',
+  for (const s of ['waitMs', 'atMs', 'window.__screenshotSeek', '默认 8', '1–32', '截图调用次数不限', 'read_image', '自动重试', 'EShotFailed', 'Chrome/Chromium 157+',
     'takesCSS', 'cssSeeked', 'waapiSeeked', 'smilSeeked', 'timing', 'warnings', 'Node/npm', '800ms', 'clamp 到 endTime-1',
     'classic', 'ESM', 'helper.js/app.js']) {
     assert.ok(entry.description.includes(s), 'description 缺: ' + s);
@@ -923,7 +924,7 @@ test('screenshot_html: waitMs/atMs schema 范围、描述与 prompt 的 4 图上
 
   const { AG: AG2 } = loadAgent(['util.js', 'prompt.js']);
   const prompt = AG2.buildSystemPrompt();
-  for (const s of ['waitMs', 'atMs', 'window.__screenshotSeek', '4 个 image block', 'MAX_PROVIDER_IMAGES=4', '自动重试 1 次', '不要以为 atMs 能快进任意 JS 动画', 'animationend',
+  for (const s of ['waitMs', 'atMs', 'window.__screenshotSeek', '默认 8 张', '1–32', '截图调用次数本身不限', '自动重试 1 次', '不要以为 atMs 能快进任意 JS 动画', 'animationend',
     'takesCSS', '800ms', 'cssSeeked', 'waapiSeeked', 'smilSeeked', 'Node/npm', 'clamp 到 endTime-1', 'classic', 'ESM', 'helper/app']) {
     assert.ok(prompt.includes(s), 'prompt 缺: ' + s);
   }

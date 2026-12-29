@@ -999,6 +999,7 @@
       var img = el('input');
       img.type = 'checkbox';
       img.setAttribute('aria-label', '模型是否支持图片输入');
+      var imgLimit = buildSettingsInput('number', '默认 8（1–32）', { inputmode: 'numeric', min: 1, max: 32, step: 1 });
       var temp = buildSettingsInput('text', '留空使用默认', { inputmode: 'decimal', maxlength: 10 });
       var thinking = el('select', 'ag-select');
       thinking.setAttribute('aria-label', '思考模式');
@@ -1057,6 +1058,7 @@
       imgWrap.appendChild(el('span', '', '模型支持图片输入（开启后 read_image 才注入原生图片块；关闭时 read_image 报 MODEL_DOES_NOT_SUPPORT_IMAGES）'));
       form.appendChild(imgWrap);
       form.appendChild(el('span', 'ag-field-hint', '图片输入是模型/Provider 能力，与浏览器能否截图无关；浏览器 HTML 截图能力在开发工具“设置 → 本机能力”查看。模型不支持图片时，截图仍可保存，但 AI 看不到内容。'));
+      form.appendChild(fieldWrap('每请求图片上限（可选）', imgLimit, '默认 8。只限制单次模型请求附加的最近图片数（含 screenshot_html 与 read_image），不限制截图调用次数；重型任务可调到 16/32。留空/清空=默认 8。'));
       form.appendChild(fieldWrap('温度（可选）', temp, '0..2；留空使用 Provider 默认值。'));
       form.appendChild(fieldWrap('思考模式（DeepSeek 系）', thinking, '自动=服务商默认（DeepSeek 默认开启思考、effort=high）；关闭=非思考；低/高/最高=开启并设置 reasoning_effort。仅对 DeepSeek 系 Provider 生效，切换后立即保存。'));
 
@@ -1160,7 +1162,7 @@
         sheet: sheet, body: body, loading: loading, loadError: loadError, form: form,
         missing: missing, msg: msg, testResult: testResult,
         pn: pn, base: base, baseSelect: baseSelect, model: model, modelSelect: modelSelect,
-        modelDiscoveryHint: modelDiscoveryHint, maxOut: maxOut, ctx: ctx, img: img, temp: temp,
+        modelDiscoveryHint: modelDiscoveryHint, maxOut: maxOut, ctx: ctx, img: img, imgLimit: imgLimit, temp: temp,
         thinking: thinking,
         priceCurrency: priceCurrency, priceInput: priceInput, priceOutput: priceOutput,
         priceCacheRead: priceCacheRead, priceCacheWrite: priceCacheWrite,
@@ -3187,6 +3189,7 @@
       f.maxOut.value = (p.maxOutputTokens !== undefined && p.maxOutputTokens !== null) ? String(p.maxOutputTokens) : '';
       f.ctx.value = (p.contextWindow !== undefined && p.contextWindow !== null) ? String(p.contextWindow) : '';
       f.img.checked = p.supportsImages === true;
+      f.imgLimit.value = (p.maxImagesPerRequest === null || p.maxImagesPerRequest === undefined) ? '' : String(p.maxImagesPerRequest);
       f.temp.value = (p.temperature === null || p.temperature === undefined) ? '' : String(p.temperature);
       f.thinking.value = p.reasoningMode || 'auto';
       if (!f.thinking.value) f.thinking.value = 'auto';
@@ -3902,6 +3905,7 @@
         if (baseUrl && !/^https?:\/\//i.test(baseUrl)) throw new Error('Base URL 必须以 http:// 或 https:// 开头');
         var maxOut = readIntField(f.maxOut, '最大输出 token', 1000000, true);
         var ctx = readIntField(f.ctx, '上下文窗口', 100000000, true);
+        var maxImages = readIntField(f.imgLimit, '每请求图片上限', 32, true);
         var tempRaw = String(f.temp.value || '').trim();
         var temp;
         if (tempRaw === '') temp = null;
@@ -3925,6 +3929,7 @@
           maxOutputTokens: maxOut,
           contextWindow: ctx,
           supportsImages: f.img.checked === true,
+          maxImagesPerRequest: maxImages,
           temperature: temp,
           reasoningMode: f.thinking.value,
           pricing: pricingEmpty ? null : pricing

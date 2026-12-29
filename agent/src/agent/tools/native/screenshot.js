@@ -21,7 +21,8 @@
   var STORAGE_AGENT_FILES = 'agent-files';
   var STORAGE_WORKSPACE = 'workspace';
   var AGENT_FILES_SCREENSHOT_PREFIX = '/screenshots/';
-  var MAX_PROVIDER_IMAGES = 4; // loop.js MAX_PROVIDER_IMAGES：单次模型请求最多注入的 image block 数（不改 loop 上限）
+  var DEFAULT_PROVIDER_IMAGES = 8;
+  var MAX_PROVIDER_IMAGES = 32;
 
   function devErr(code, message, extra) {
     return AG.makeDevError(code, message, extra);
@@ -566,8 +567,8 @@
           var content;
           if (supportsImages) {
             lines.push('图片已作为原生 image 内容块注入（持久化引用，不含 base64）：请直接查看截图，不要声称看到没看到的内容。');
-            lines.push('注意：单次模型请求最多注入 ' + MAX_PROVIDER_IMAGES + ' 个 image block（loop MAX_PROVIDER_IMAGES=' + MAX_PROVIDER_IMAGES +
-              '，含 screenshot_html 与 read_image）；同一轮里更多图片不会自动发给模型，需要逐张用 read_image 回读或分轮查看。');
+            lines.push('注意：单次模型请求附加最近若干张 image block（默认 ' + DEFAULT_PROVIDER_IMAGES + '，可在 Agent 设置调整 1–' + MAX_PROVIDER_IMAGES +
+              '；含 screenshot_html 与 read_image）；截图调用次数不限，同一轮里超过上限的旧图不会自动发给模型，可用 read_image 逐张回读或分轮查看。');
             content = [
               { type: 'text', text: lines.join('\n') },
               {

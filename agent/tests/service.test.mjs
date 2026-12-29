@@ -709,6 +709,12 @@ test('service: supportsImages 进入 runtime/configure，并由 beginRun 传给 
     return makeResponse('ok');
   }, { host: imageHost(state), supportsImages: true });
   assert.equal(env.service.getRuntime().supportsImages, true);
+  assert.equal(env.service.getRuntime().maxImagesPerRequest, 8);
+  assert.equal(env.service.configure({ maxImagesPerRequest: 12 }).maxImagesPerRequest, 12);
+  assert.equal(env.service.getRuntime().maxImagesPerRequest, 12);
+  assert.equal(env.service.configure({ maxImagesPerRequest: null }).maxImagesPerRequest, 8);
+  assert.throws(() => env.service.configure({ maxImagesPerRequest: 0 }), (e) => e.code === 'EINVAL');
+  assert.throws(() => env.service.configure({ maxImagesPerRequest: 33 }), (e) => e.code === 'EINVAL');
   assert.equal(env.service.configure({ supportsImages: false }).supportsImages, false);
   assert.equal(env.service.configure({ supportsImages: true }).supportsImages, true);
   assert.equal(env.service.getRuntime().supportsImages, true);

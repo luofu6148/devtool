@@ -77,6 +77,13 @@
     function supportsImages() {
       return !!(state.config && state.config.supportsImages === true);
     }
+    function maxImagesPerRequest() {
+      if (state.config && state.config.maxImagesPerRequest !== undefined && state.config.maxImagesPerRequest !== null) {
+        var n = Number(state.config.maxImagesPerRequest);
+        if (isFinite(n) && n > 0) return Math.max(1, Math.min(32, Math.floor(n)));
+      }
+      return null;
+    }
     function ready() {
       return !!(state.config && state.config.baseUrl && state.config.model && state.provider);
     }
@@ -128,6 +135,7 @@
       current: current,
       config: config,
       supportsImages: supportsImages,
+      maxImagesPerRequest: maxImagesPerRequest,
       ready: ready,
       model: model,
       providerName: providerName,
@@ -284,6 +292,7 @@
       maxOutputTokens: providerManager.maxOutputTokens(),
       contextWindow: providerManager.contextWindow(),
       supportsImages: providerManager.supportsImages(),
+      maxImagesPerRequest: providerManager.maxImagesPerRequest(),
       reasoningReplay: providerManager.reasoningReplay(),
       temperature: providerManager.temperature(),
       extraBody: providerManager.extraBody(),
@@ -388,6 +397,7 @@
         maxOutputTokens: providerManager.maxOutputTokens(),
         contextWindow: providerManager.contextWindow(),
         supportsImages: providerManager.supportsImages(),
+        maxImagesPerRequest: providerManager.maxImagesPerRequest(),
         reasoningReplay: providerManager.reasoningReplay(),
         temperature: providerManager.temperature(),
         extraBody: providerManager.extraBody()

@@ -776,22 +776,35 @@ test('loop: buildProviderMessages 无图片解析/摘要请求时保留文本占
   assert.equal(disabled[1].content, 'meta\n[image 结果未作为文本发送；需要图片能力由运行时处理]');
 });
 
-test('loop: resolveProviderImages 只取最后 4 个图片块，跳过缺字段/失败引用', async () => {
+test('loop: resolveProviderImages 默认取最后 8 个图片块，可显式限制，跳过缺字段/失败引用', async () => {
   const { AG } = setup();
   const messages = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 1; i <= 10; i++) {
     messages.push({ role: 'tool', toolCallId: 'c' + i, content: [imageBlockFor('c' + i)] });
   }
   messages.push({ role: 'tool', toolCallId: 'c_bad', content: [{ type: 'image', image: null }] });
   const seen = [];
   const map = await AG.agentLoop.resolveProviderImages(messages, async (ref) => {
     seen.push(ref.path);
-    if (ref.path.indexOf('c4') >= 0) return null;
+    if (ref.path.indexOf('c10') >= 0) return null;
     return { dataUrl: LOOP_PNG_DATA_URL, mime: 'image/png' };
   });
-  assert.deepEqual(seen, ['/img/c1.png', '/img/c2.png', '/img/c3.png', '/img/c4.png']);
-  assert.deepEqual(Object.keys(map).sort(), ['c1', 'c2', 'c3']);
-  assert.equal(AG.agentLoop.MAX_PROVIDER_IMAGES, 4);
+  assert.deepEqual(seen, ['/img/c3.png', '/img/c4.png', '/img/c5.png', '/img/c6.png',
+    '/img/c7.png', '/img/c8.png', '/img/c9.png', '/img/c10.png']);
+  assert.deepEqual(Object.keys(map).sort(), ['c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9']);
+
+  const seen4 = [];
+  await AG.agentLoop.resolveProviderImages(messages, async (ref) => {
+    seen4.push(ref.path);
+    if (ref.path.indexOf('c10') >= 0) return null;
+    return { dataUrl: LOOP_PNG_DATA_URL, mime: 'image/png' };
+  }, 4);
+  assert.deepEqual(seen4, ['/img/c7.png', '/img/c8.png', '/img/c9.png', '/img/c10.png']);
+  assert.equal(AG.agentLoop.DEFAULT_PROVIDER_IMAGES, 8);
+  assert.equal(AG.agentLoop.MAX_PROVIDER_IMAGES, 32);
+  assert.equal(AG.agentLoop.normalizeProviderImageLimit(undefined), 8);
+  assert.equal(AG.agentLoop.normalizeProviderImageLimit(0), 8);
+  assert.equal(AG.agentLoop.normalizeProviderImageLimit(100), 32);
 });
 
 async function appendImageHistory(store, session) {

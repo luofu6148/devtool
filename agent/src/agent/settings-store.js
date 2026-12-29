@@ -28,6 +28,7 @@
     maxOutputTokens: null,
     contextWindow: null,
     supportsImages: false,
+    maxImagesPerRequest: null,
     temperature: null,
     reasoningMode: 'auto',
     pricing: null
@@ -51,7 +52,7 @@
   function validateProviderPatch(patch, current) {
     if (!AG.isPlainObject(patch)) throw AG.makeError(ERR.EINVAL, 'Provider 配置必须是对象');
     var out = clone(current);
-    var allowed = ['providerName', 'baseUrl', 'model', 'maxOutputTokens', 'contextWindow', 'supportsImages', 'temperature', 'reasoningMode', 'pricing'];
+    var allowed = ['providerName', 'baseUrl', 'model', 'maxOutputTokens', 'contextWindow', 'supportsImages', 'maxImagesPerRequest', 'temperature', 'reasoningMode', 'pricing'];
     Object.keys(patch).forEach(function (k) {
       if (allowed.indexOf(k) < 0) throw AG.makeError(ERR.EINVAL, '不支持的 Provider 字段: ' + k, { field: k });
     });
@@ -88,6 +89,16 @@
     if (patch.supportsImages !== undefined) {
       if (typeof patch.supportsImages !== 'boolean') throw AG.makeError(ERR.EINVAL, 'supportsImages 必须是布尔值');
       out.supportsImages = patch.supportsImages;
+    }
+    if (patch.maxImagesPerRequest !== undefined) {
+      if (patch.maxImagesPerRequest === null) out.maxImagesPerRequest = null;
+      else {
+        var mi = Number(patch.maxImagesPerRequest);
+        if (!isFinite(mi) || Math.floor(mi) !== mi || mi < 1 || mi > 32) {
+          throw AG.makeError(ERR.EINVAL, 'maxImagesPerRequest 必须是 1..32 的整数或 null');
+        }
+        out.maxImagesPerRequest = mi;
+      }
     }
     if (patch.temperature !== undefined) {
       if (patch.temperature === null) out.temperature = null;

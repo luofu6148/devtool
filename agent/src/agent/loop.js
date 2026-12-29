@@ -305,13 +305,21 @@
     return text;
   }
 
-  var MAX_PROVIDER_IMAGES = 4;
+  var DEFAULT_PROVIDER_IMAGES = 8;
+  var MAX_PROVIDER_IMAGES = 32;
+
+  function normalizeProviderImageLimit(value) {
+    var n = Number(value);
+    if (!isFinite(n) || n < 1) n = DEFAULT_PROVIDER_IMAGES;
+    return Math.max(1, Math.min(MAX_PROVIDER_IMAGES, Math.floor(n)));
+  }
 
   /*
    * 从当前投影里的工具结果图片块解析出 Provider 可用的 data URL：
-   * 只取日志顺序最后 4 个图片块；缺字段/解析失败/异常都跳过，不失败整轮。
+   * 默认取日志顺序最后 8 个图片块（可由 Agent 设置 1..32 调整）；
+   * 缺字段/解析失败/异常都跳过，不失败整轮。
    */
-  async function resolveProviderImages(messages, resolveImage) {
+  async function resolveProviderImages(messages, resolveImage, maxImages) {
     var map = {};
     if (!Array.isArray(messages) || typeof resolveImage !== 'function') return map;
     var refs = [];
@@ -326,7 +334,8 @@
       }
     }
     if (!refs.length) return map;
-    var picked = refs.slice(Math.max(0, refs.length - MAX_PROVIDER_IMAGES));
+    var limit = normalizeProviderImageLimit(maxImages);
+    var picked = refs.slice(Math.max(0, refs.length - limit));
     for (var k = 0; k < picked.length; k++) {
       var item = picked[k];
       if (!item.callId) continue;
@@ -986,7 +995,7 @@
         }
         var imagesByCallId;
         if (params.supportsImages === true && typeof params.resolveImage === 'function') {
-          imagesByCallId = await resolveProviderImages(projection.messages, params.resolveImage);
+          imagesByCallId = await resolveProviderImages(projection.messages, params.resolveImage, params.maxProviderImages);
         }
         var messages = buildProviderMessages(projection.messages, systemPrompt, {
           reasoningReplay: params.reasoningReplay === true,
@@ -1306,7 +1315,9 @@
     serializeRunError: serializeRunError,
     DEFAULTS: DEFAULTS,
     CONTINUATION_TEXT: CONTINUATION_TEXT,
+    DEFAULT_PROVIDER_IMAGES: DEFAULT_PROVIDER_IMAGES,
     MAX_PROVIDER_IMAGES: MAX_PROVIDER_IMAGES,
+    normalizeProviderImageLimit: normalizeProviderImageLimit,
     resolveProviderImages: resolveProviderImages
   };
 })(globalThis.__DEVTOOL_AGENT__ = globalThis.__DEVTOOL_AGENT__ || {});

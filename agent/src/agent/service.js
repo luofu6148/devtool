@@ -355,6 +355,11 @@
       maxOutputTokens: Number(options.maxOutputTokens) > 0 ? Number(options.maxOutputTokens) : null,
       contextWindow: Number(options.contextWindow) > 0 ? Math.floor(Number(options.contextWindow)) : null,
       supportsImages: options.supportsImages === true,
+      maxImagesPerRequest: (function () {
+        var mi = Number(options.maxImagesPerRequest);
+        if (!isFinite(mi) || mi < 1) return 8;
+        return Math.max(1, Math.min(32, Math.floor(mi)));
+      })(),
       reasoningReplay: options.reasoningReplay === true,
       temperature: (typeof options.temperature === 'number' && isFinite(options.temperature)) ? options.temperature : undefined,
       extraBody: (options.extraBody && typeof options.extraBody === 'object') ? options.extraBody : null,
@@ -594,6 +599,7 @@
         maxOutputTokens: runtime.maxOutputTokens,
         contextWindow: runtime.contextWindow,
         supportsImages: runtime.supportsImages,
+        maxImagesPerRequest: runtime.maxImagesPerRequest,
         reasoningReplay: runtime.reasoningReplay,
         temperature: runtime.temperature,
         extraBody: runtime.extraBody,
@@ -847,6 +853,16 @@
         if (typeof patch.supportsImages !== 'boolean') throw AG.makeError(ERR.EINVAL, 'supportsImages 必须是布尔值');
         runtime.supportsImages = patch.supportsImages;
       }
+      if (Object.prototype.hasOwnProperty.call(patch, 'maxImagesPerRequest')) {
+        if (patch.maxImagesPerRequest === null) runtime.maxImagesPerRequest = 8;
+        else {
+          var mi = Number(patch.maxImagesPerRequest);
+          if (!isFinite(mi) || Math.floor(mi) !== mi || mi < 1 || mi > 32) {
+            throw AG.makeError(ERR.EINVAL, 'maxImagesPerRequest 必须是 1..32 的整数或 null');
+          }
+          runtime.maxImagesPerRequest = mi;
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(patch, 'reasoningReplay')) {
         if (typeof patch.reasoningReplay !== 'boolean') throw AG.makeError(ERR.EINVAL, 'reasoningReplay 必须是布尔值');
         runtime.reasoningReplay = patch.reasoningReplay;
@@ -880,6 +896,7 @@
         maxOutputTokens: runtime.maxOutputTokens,
         contextWindow: runtime.contextWindow,
         supportsImages: runtime.supportsImages,
+        maxImagesPerRequest: runtime.maxImagesPerRequest,
         reasoningReplay: runtime.reasoningReplay,
         temperature: runtime.temperature,
         extraBody: AG.cloneJson(runtime.extraBody),
@@ -1042,6 +1059,7 @@
             model: rt.model,
             maxTokens: rt.maxOutputTokens,
             supportsImages: rt.supportsImages === true,
+            maxProviderImages: rt.maxImagesPerRequest,
             resolveImage: resolveImage,
             reasoningReplay: rt.reasoningReplay,
             temperature: rt.temperature,

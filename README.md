@@ -25,8 +25,8 @@ devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，
 
 | 产物 | 当前版本 | 约束 |
 | --- | --- | --- |
-| `dist/devtool.html` | 0.3.29 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
-| `agent/dist/devtool-agent.json` | 2.7.8 | 要求 devtool >= 0.3.29；以 JSON 包安装，不受 HTML 的 1 MiB 限制；包内代码总量上限 4 MiB |
+| `dist/devtool.html` | 0.3.30 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
+| `agent/dist/devtool-agent.json` | 2.7.9 | 要求 devtool >= 0.3.30；以 JSON 包安装，不受 HTML 的 1 MiB 限制；包内代码总量上限 4 MiB |
 
 `dist/` 是构建输出，不进入 Git。发布产物必须从冻结的发布提交重新运行构建脚本生成，体积、`buildId`/`sourceHash` 和 SHA-256 以 Release 附件及校验文件为准；不要复用旧构建，也不要把仓库中原有的旧 `dist/` 当作当前源码产物。
 
@@ -44,7 +44,7 @@ devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，
 
 ### AI Agent（可选）
 
-- **Provider**：OpenAI-compatible 接口，支持 SSE 流式输出、工具调用、usage 与缓存字段、`/models` 探测；Base URL 可手填或用常用地址预设；API Key 按 Base URL 分别保存；DeepSeek 系支持思考强度设置；模型声明支持图片时可读图。联网搜索/抓取（`web_search`/`web_fetch`）使用 DeepSeek Search/Fetch API，需要单独的联网 Key。同一时间只激活一套 Provider 配置。
+- **Provider**：OpenAI-compatible 接口，支持 SSE 流式输出、工具调用、usage 与缓存字段、`/models` 探测；Base URL 可手填或用常用地址预设；API Key 按 Base URL 分别保存；DeepSeek 系支持思考强度设置；模型声明支持图片时可读图，单次模型请求默认附加最近 8 张图片（可在 Agent 设置调整为 1–32），截图调用次数不受此限制。联网搜索/抓取（`web_search`/`web_fetch`）使用 DeepSeek Search/Fetch API，需要单独的联网 Key。同一时间只激活一套 Provider 配置。
 - **会话**：会话、事件和投影保存在独立 IndexedDB 中；支持新建、切换、重命名、置顶、归档、删除，同一页面可并行多个会话（默认最多 3 个活跃 run；同一会话串行并支持排队）。支持停止、消息队列、会话修复、会话级工作区绑定；全局指令与工作区根 `AGENTS.md` 会在请求前注入，README 不会自动读取。
 - **工具与权限**：工作区读写/补丁/搜索/glob/删除/移动、预览/测试/sandbox、读图、联网、任务清单与 goal、向用户提问、只看当前会话的只读诊断等；正常工具调用经过 devtool 工具协议、审批与审计。Agent 不能自批，子代理有协议级限制。二进制文件默认只返回元数据；需要原始字节时必须显式请求 `includeData`，且受返回大小上限约束；图片优先使用 `read_image`。
 - **快照/备份区**：文件或文件夹可显式备份为版本（单文件备份只包含该文件）；备份区是全局只读树，按版本展开创建时的源文件树；全局硬配额（最多 50 个、32 MiB；不做每会话限制）。当前版本**不会自动创建快照**（不按每次编辑，也不在删除前），也**不会自动清理**任何快照；历史版本遗留的自动快照如仍在本地数据库中会继续保留并可读。特殊空间 `_self`/`logs`/`agent-files` 不支持新快照。恢复单个文件默认恢复到快照记录的旧路径，可显式传 `targetPath`；恢复会把文件内容与快照内记录的 `version` 一起恢复（不递增；后续编辑用返回的 `version` 作 `expectedVersion`），单文件恢复返回 `version`/`sourceVersion`/`snapshotVersion`。快照内版本与恢复前目标文件的当前版本可能不同，只有恢复后目标文件的版本才等于快照版本。支持用户多选/全选与 Agent 批量删除（一次调用只触发一次人工确认）。快照删除/批量删除和单文件恢复（`workspace.snapshot.restoreFile`）即使 `auto` 也强制人工确认（`readonly` 拒绝，子代理不能代为确认）；旧的整空间恢复 `workspace.restore`（命令台 `restore <id>`）是普通 `write` 工具，按当前审批策略处理，`auto` 下会自动放行。不追踪文件改名/移动或工作区改名（按稳定 ws id）。计数中 `fileCount` 只统计文件（`type:'file'`），另有 `dirCount`（目录条目）和 `entryCount`（文件+目录）；`files` 仍包含目录条目，旧快照读取时按 `files` 重算。
