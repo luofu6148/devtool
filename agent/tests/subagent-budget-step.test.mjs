@@ -285,9 +285,14 @@ async function waitTaskTerminal(env, jobId, timeoutMs = 4000) {
   return env.manager.getTask(jobId);
 }
 
-test('manager→service→loop: step 超预算任务 error/token_budget，保留结果与有结果语义，续跑被拒', async (t) => {
-  const env = await setupService(() => toolCallResponse('先读取文件', 'call_svc', '/a.txt', usageOf(50, 50, 950)), {
-    tokenBudget: 100
+test('manager→service→loop: step 超预算任务 error/token_budget，保留结果；队长唤醒可继续并豁免预算', async (t) => {
+  const env = await setupService((req, n) => (
+    n === 1
+      ? toolCallResponse('先读取文件', 'call_svc', '/a.txt', usageOf(50, 50, 950))
+      : makeResponse('队长唤醒后继续', { usage: usageOf(200, 50, 0) })
+  ), {
+    tokenBudget: 100,
+    subagentDigestDelayMs: 5
   });
   t.after(() => { try { env.manager.dispose(); } catch (_e) {} try { env.service.dispose(); } catch (_e2) {} });
   assert.equal(env.service.getSubagentTokenBudget(), 100);
@@ -315,18 +320,67 @@ test('manager→service→loop: step 超预算任务 error/token_budget，保留
   assert.equal(finished.status, 'error');
   assert.equal(finished.error.reason, 'token_budget');
   const turnsBefore = task.turns;
+  // 非队长/根会话不能替用户唤醒已耗尽预算的子代理。
+  const sibling = await env.store.createSession({
+    title: '兄弟会话', depth: 1, parentSessionId: root.id, rootSessionId: root.id
+  });
   await assert.rejects(
     env.manager.sendMessage({
-      fromSessionId: root.id,
-      fromAgentId: 'root',
+      fromSessionId: sibling.id,
+      fromAgentId: 'sub_sibling',
       to: spawned.agentId,
-      content: '继续'
+      content: '兄弟继续'
     }),
-    (e) => e.code === 'ELIMIT' && e.reason === 'token_budget' &&
-      e.budgetBasis === 'effective' && e.spentTokens === 100 && e.budgetTokens === 100
+    (e) => e.code === 'ELIMIT' && e.reason === 'token_budget'
   );
   assert.equal(env.requests.length, 1);
   assert.equal(env.manager.getTask(spawned.jobId).turns, turnsBefore);
+
+  // 队长 send_message 显式唤醒：允许继续，并对本任务豁免 token 硬预算。
+  const woke = await env.manager.sendMessage({
+    fromSessionId: root.id,
+    fromAgentId: 'root',
+    to: spawned.agentId,
+    content: '继续'
+  });
+  assert.equal(woke.ok, true);
+  await waitFor(() => env.manager.getTask(spawned.jobId).state === 'done');
+  const after = env.manager.getTask(spawned.jobId);
+  assert.equal(after.state, 'done');
+  assert.equal(after.error, null);
+  assert.equal(after.budgetExempt, true);
+  assert.equal(after.tokenBudget, 0);
+  assert.equal(after.budgetExceeded, false);
+  assert.ok(env.requests.length >= 2);
+});
+
+test('manager→service→loop: token 预算耗尽后用户直接发消息可唤醒并豁免预算', async (t) => {
+  const env = await setupService((req, n) => (
+    n === 1
+      ? toolCallResponse('先读取文件', 'call_user_wake', '/a.txt', usageOf(50, 50, 950))
+      : makeResponse('用户唤醒后继续', { usage: usageOf(200, 50, 0) })
+  ), { tokenBudget: 100, subagentDigestDelayMs: 5 });
+  t.after(() => { try { env.manager.dispose(); } catch (_e) {} try { env.service.dispose(); } catch (_e2) {} });
+  const root = await initRoot(env);
+  const spawned = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '用户唤醒预算测试' });
+  const task = await waitTaskTerminal(env, spawned.jobId);
+  assert.equal(task.state, 'error');
+  assert.equal(task.error.reason, 'token_budget');
+  // 等 manager 把 token_budget 错误写入子会话 meta；用户消息走 service.beginRun 识别并豁免。
+  await waitFor(async () => {
+    const sess = await env.store.getSession(spawned.sessionId);
+    return !!(sess && sess.meta && sess.meta.subagent && sess.meta.subagent.error &&
+      sess.meta.subagent.error.reason === 'token_budget');
+  });
+  const r = await env.service.sendMessage(spawned.sessionId, '用户继续');
+  if (r && r.promise) await r.promise;
+  await waitFor(() => env.manager.getTask(spawned.jobId).state === 'done');
+  const after = env.manager.getTask(spawned.jobId);
+  assert.equal(after.state, 'done');
+  assert.equal(after.error, null);
+  assert.equal(after.budgetExempt, true);
+  assert.equal(after.tokenBudget, 0);
+  assert.equal(after.budgetExceeded, false);
 });
 
 test('manager→service→loop: 单 run 未达到预算正常完成；0=不限；根会话不受预算影响', async (t) => {

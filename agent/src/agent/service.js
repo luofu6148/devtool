@@ -81,6 +81,11 @@
      * 纯 job/队友完成通知保留但绝不自动启动 run。
      */
     var stoppedSessions = new Set();
+    /*
+     * 子代理 token 预算被显式配置且耗尽后，用户/队长显式唤醒可豁免该会话的
+     * 累计 token 硬预算（默认 tokenBudget=0 时本来就不受限）。只由显式唤醒设置。
+     */
+    var budgetExemptSessions = new Set();
     var inboxDrainPromise = null;
     var inboxDrainRequested = false;
     var imageCache = new Map();
@@ -952,6 +957,27 @@
             ? Math.max(0, Math.floor(Number(opts.depth)))
             : derivedIdentity.depth;
           var runSubagent = opts.subagent === true || runDepth > 0 || derivedIdentity.subagent;
+          /*
+           * 显式唤醒（用户消息/队长 send_message）发生在 token 预算耗尽之后时：
+           * - 用户消息走 service.sendMessage，子会话 meta.subagent.error 仍是 token_budget；
+           * - 队长消息由 manager 先设置 exempt 集合，或由 run:start 处理。
+           * 两种都在本 run 开始前清除硬预算，避免下一轮立刻又 token_budget。
+           */
+          var runBudgetExempt = false;
+          if (runSubagent && subagentTokenBudget > 0) {
+            var budgetSid = String(sessionId);
+            if (budgetExemptSessions.has(budgetSid)) {
+              runBudgetExempt = true;
+            } else {
+              var budgetSubMeta = sessionForRun && sessionForRun.meta && sessionForRun.meta.subagent;
+              var budgetSubErr = budgetSubMeta && budgetSubMeta.error;
+              if ((budgetSubErr && budgetSubErr.reason === 'token_budget') ||
+                  (budgetSubMeta && budgetSubMeta.budgetExempt === true)) {
+                budgetExemptSessions.add(budgetSid);
+                runBudgetExempt = true;
+              }
+            }
+          }
           // 先确定本会话的工作区绑定，再加载该工作区的项目指令；失败不阻止本轮。
           var workspaceBinding = null;
           try { workspaceBinding = await resolveWorkspaceBinding(sessionId, { persist: true }); } catch (_eWorkspaceBinding) {}
@@ -1009,7 +1035,7 @@
             developerMode: runDeveloperMode,
             // 执行时再核对会话当前有效状态（关闭/归档/子代理立即拒绝），不只依赖 run 开始时的快照。
             checkDeveloperMode: function () { return getDeveloperMode(sessionId); },
-            subagentTokenBudget: (runSubagent && subagentTokenBudget > 0) ? subagentTokenBudget : 0,
+            subagentTokenBudget: (runSubagent && subagentTokenBudget > 0 && !runBudgetExempt) ? subagentTokenBudget : 0,
             teamMode: teamMode,
             workspaceSwitchAllowed: workspaceSwitchAllowed,
             systemPrompt: systemPrompt,
@@ -1520,6 +1546,19 @@
     function isSubagentStopped(sessionId) {
       var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
       return !!sid && stoppedSessions.has(sid);
+    }
+
+    function exemptSubagentBudget(sessionId, enabled) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      if (!sid) return false;
+      if (enabled === false) budgetExemptSessions.delete(sid);
+      else budgetExemptSessions.add(sid);
+      return budgetExemptSessions.has(sid);
+    }
+
+    function isSubagentBudgetExempt(sessionId) {
+      var sid = (sessionId === undefined || sessionId === null) ? '' : String(sessionId);
+      return !!sid && budgetExemptSessions.has(sid);
     }
 
     function clearSessionQueue(sessionId, reason) {
@@ -2308,6 +2347,7 @@
       queues.delete(sessionId);
       clearInboxSession(sessionId, 'session_deleted');
       stoppedSessions.delete(String(sessionId));
+      budgetExemptSessions.delete(String(sessionId));
       instructionsState.delete(sessionId);
       developerModeToggledSessions.delete(sessionId);
     }
@@ -2361,6 +2401,7 @@
       pendingInbox.clear();
       wakeCounts.clear();
       stoppedSessions.clear();
+      budgetExemptSessions.clear();
       inboxDrainRequested = false;
     }
 
@@ -2807,6 +2848,8 @@
       clearSessionQueue: clearSessionQueue,
       markSubagentStopped: markSubagentStopped,
       isSubagentStopped: isSubagentStopped,
+      exemptSubagentBudget: exemptSubagentBudget,
+      isSubagentBudgetExempt: isSubagentBudgetExempt,
       getActiveRun: getActiveRun,
       isActive: isActive,
       createSession: createSession,

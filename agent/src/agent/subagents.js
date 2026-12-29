@@ -378,10 +378,11 @@
     function tokenBudgetInfo(task) {
       var breakdown = usageBudgetBreakdown(task && task.usage);
       var used = breakdown.effectiveTokens;
-      var budget = tokenBudget > 0 ? tokenBudget : 0;
+      var exempt = !!(task && task.budgetExempt === true);
+      var budget = (!exempt && tokenBudget > 0) ? tokenBudget : 0;
       var remaining = budget > 0 ? Math.max(0, budget - used) : null;
       var reason = task && task.error && task.error.reason ? String(task.error.reason) : '';
-      var exceeded = (budget > 0 && used >= budget) || reason === 'token_budget';
+      var exceeded = !exempt && ((budget > 0 && used >= budget) || reason === 'token_budget');
       return {
         tokenBudget: budget,
         tokensUsed: used,
@@ -433,6 +434,7 @@
         tokensRemaining: budget.tokensRemaining,
         budgetExceeded: budget.budgetExceeded,
         budgetBasis: budget.budgetBasis,
+        budgetExempt: task.budgetExempt === true,
         hasResult: taskHasResult(task),
         ok: task.state === 'done'
       };
@@ -489,6 +491,7 @@
         tokensRemaining: budget.tokensRemaining,
         budgetExceeded: budget.budgetExceeded,
         budgetBasis: budget.budgetBasis,
+        budgetExempt: task.budgetExempt === true,
         hasResult: taskHasResult(task),
         ok: task.state === 'done'
       };
@@ -871,7 +874,8 @@
         lastStartedRunId: null,
         timeBudgetMs: effectiveTimeBudgetMs,
         timeoutTriggered: false,
-        timedOut: false
+        timedOut: false,
+        budgetExempt: false
       };
       var initialSubMeta = {
         mode: mode,
@@ -1029,6 +1033,18 @@
       if (task.finalized || isTerminalState(task.state)) {
         // 用户直接进入已结束队友的对话并发消息时，在 run 真正开始时恢复任务（新一轮 run）。
         if (runId && task.lastStartedRunId === runId) return;
+        /*
+         * 预算耗尽后的显式唤醒（用户消息/队长 send_message）：
+         * 一旦新 run 真正开始，本任务豁免后续 token 硬预算。
+         */
+        if (task.error && task.error.reason === 'token_budget' && task.budgetExempt !== true) {
+          task.budgetExempt = true;
+          try {
+            if (service && typeof service.exemptSubagentBudget === 'function') {
+              service.exemptSubagentBudget(task.sessionId, true);
+            }
+          } catch (_eBudgetWake) {}
+        }
         resetTaskForResume(task);
         armTimeBudget(task);
         task.pendingTurns = 0;
@@ -1128,7 +1144,7 @@
         if (task.finalized) return;
 
         var tokenError = null;
-        if (tokenBudget > 0 && usage) {
+        if (tokenBudget > 0 && usage && task.budgetExempt !== true) {
           var breakdown = usageBudgetBreakdown(usage);
           var spent = breakdown.effectiveTokens;
           if (spent >= tokenBudget) {
@@ -1533,7 +1549,23 @@
           if (usedForBudget === 0 && targetTask.error && targetTask.error.reason === 'token_budget') {
             usedForBudget = Number(targetTask.error.spentTokens) || 0;
           }
-          if (usedForBudget >= tokenBudget) {
+          if (usedForBudget >= tokenBudget && targetTask.budgetExempt !== true) {
+            /*
+             * 显式唤醒豁免：只有直接队长（父会话）或根会话可以唤醒已耗尽预算的
+             * 子代理；一旦接受唤醒，后续该子代理的 token 硬预算对本任务豁免，
+             * 避免下一轮立即再次 token_budget。用户从 UI 发消息走 service
+             * （由 service.beginRun 识别 token_budget 并豁免）。
+             */
+            var canWakeBudget = String(sender.sessionId) === String(targetTask.parentSessionId) ||
+              String(sender.sessionId) === String(targetTask.rootSessionId);
+            if (canWakeBudget) {
+              targetTask.budgetExempt = true;
+              try {
+                if (service && typeof service.exemptSubagentBudget === 'function') {
+                  service.exemptSubagentBudget(targetTask.sessionId, true);
+                }
+              } catch (_eBudgetExempt) {}
+            } else {
             var budgetErr = {
               reason: 'token_budget',
               budgetBasis: 'effective',
@@ -1547,6 +1579,7 @@
             if (targetBreakdown.rawTokens !== null) budgetErr.rawTokens = targetBreakdown.rawTokens;
             if (targetBreakdown.cacheReadTokens !== null) budgetErr.cacheReadTokens = targetBreakdown.cacheReadTokens;
             throw mkError('ELIMIT', '子代理有效 token 预算已用尽（未命中缓存输入+输出）: ' + usedForBudget + ' / ' + tokenBudget, budgetErr);
+            }
           }
         }
         if (targetTask.finalized || isTerminalState(targetTask.state)) {
@@ -1808,6 +1841,7 @@
           timeoutTriggered: meta.timeoutTriggered === true,
           timedOut: meta.timedOut === true ||
             (meta.error && meta.error.reason === 'timeout') || false,
+          budgetExempt: meta.budgetExempt === true,
           timeBudgetMs: (typeof meta.timeBudgetMs === 'number' && isFinite(meta.timeBudgetMs) &&
             meta.timeBudgetMs >= 0 && Math.floor(meta.timeBudgetMs) === meta.timeBudgetMs)
             ? meta.timeBudgetMs

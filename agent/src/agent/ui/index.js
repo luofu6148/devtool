@@ -6050,7 +6050,7 @@
           ' · 当前会话开发者模式：' + (subInfo.effectiveDeveloperMode ? '开' : '关') +
           (subEntry && subEntry.loading ? '（正在刷新…）' : '')));
         execBlock.appendChild(el('span', 'ag-field-hint',
-          '时间上限影响当前会话后续新派生的子代理；开发者模式继承对已有子代理在其下一轮 run 生效（已结束的需先唤醒；不会自动重启）。默认不设超时、不继承开发者模式；token 用量默认只统计、不设硬上限（不会因超过 120k 自动停止）。'));
+          '时间上限影响当前会话后续新派生的子代理；开发者模式继承对已有子代理在其下一轮 run 生效（已结束的需先唤醒；不会自动重启）。默认不设超时、不继承开发者模式；token 用量默认只统计、不设硬上限（不会因超过 120k 自动停止）；若显式配置 token 预算并耗尽，用户/队长发消息可唤醒并豁免该任务预算。'));
 
         var timeField = el('div', 'ag-field');
         timeField.appendChild(el('span', 'ag-field-label', '子代理时间上限（可选；0 = 不限）'));

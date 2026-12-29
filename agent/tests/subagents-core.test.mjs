@@ -1324,17 +1324,6 @@ test('摘要字段: turns、最后一轮/总耗时、token 预算累计与已用
   assert.equal(notice.hasResult, true);
   assert.equal(notice.resultSummary, '第二轮结果');
 
-  // 达到/超过预算后提前拒绝继续，不启动新 run。
-  const before = env.service.calls.notifyAgent.length;
-  await assert.rejects(
-    env.manager.sendMessage({ fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '再来' }),
-    (e) => e.code === 'ELIMIT' && e.reason === 'token_budget' &&
-      e.spentTokens === 105 && e.budgetTokens === 100 &&
-      e.tokensUsed === 105 && e.tokensRemaining === 0
-  );
-  assert.equal(env.service.calls.notifyAgent.length, before);
-  assert.equal(env.manager.getTask(a.jobId).turns, 2);
-
   const listed = env.manager.listTasks(root.id)[0];
   assert.equal(listed.turns, 2);
   assert.equal(listed.lastRunDurationMs, item.lastRunDurationMs);
@@ -1345,9 +1334,21 @@ test('摘要字段: turns、最后一轮/总耗时、token 预算累计与已用
   assert.equal(listed.budgetExceeded, true);
   assert.equal(listed.budgetBasis, 'effective');
   assert.equal(listed.hasResult, true);
+
+  // 队长显式唤醒：允许继续并豁免该任务 token 硬预算。
+  const before = env.service.calls.notifyAgent.length;
+  const woke = await env.manager.sendMessage({
+    fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '再来'
+  });
+  assert.equal(woke.ok, true);
+  assert.equal(env.service.calls.notifyAgent.length, before + 1);
+  const after = env.manager.getTask(a.jobId);
+  assert.equal(after.budgetExempt, true);
+  assert.equal(after.tokenBudget, 0);
+  assert.equal(after.budgetExceeded, false);
 });
 
-test('预算: 达到预算即视为超限（run 末与续跑前统一 >=），保留结果并拒绝续跑', async (t) => {
+test('预算: 达到预算即视为超限（run 末与续跑前统一 >=），保留结果；队长唤醒可豁免继续', async (t) => {
   const env = await setup(
     { tokenBudget: 100, maxTurnsPerChild: 4, maxChildrenPerParent: 1 },
     { forceQueue: true }
@@ -1391,13 +1392,16 @@ test('预算: 达到预算即视为超限（run 末与续跑前统一 >=），�
   assert.equal(notice.hasResult, true);
   assert.equal(notice.resultSummary, '有效结果');
 
-  // 剩余为 0：继续发送被提前拒绝。
-  await assert.rejects(
-    env.manager.sendMessage({ fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '继续' }),
-    (e) => e.code === 'ELIMIT' && e.reason === 'token_budget' &&
-      e.spentTokens === 100 && e.budgetTokens === 100 && e.budgetBasis === 'effective'
-  );
-  assert.equal(env.service.calls.notifyAgent.length, 0);
+  // 剩余为 0：队长显式唤醒仍允许继续，并豁免本任务 token 硬预算。
+  const woke = await env.manager.sendMessage({
+    fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '继续'
+  });
+  assert.equal(woke.ok, true);
+  assert.equal(env.service.calls.notifyAgent.length, 1);
+  const afterWake = env.manager.getTask(a.jobId);
+  assert.equal(afterWake.budgetExempt, true);
+  assert.equal(afterWake.tokenBudget, 0);
+  assert.equal(afterWake.budgetExceeded, false);
 });
 
 test('预算: 缓存命中不占预算（raw 超 120k 但 effective 不超仍 done，可继续）', async (t) => {
@@ -1509,7 +1513,7 @@ test('预算: 缺 uncachedInputTokens 时回退 prompt-cacheRead + output', asyn
   assert.equal(item.resultSummary, '回退结果');
 });
 
-test('预算: effective 超预算保留结果、错误字段注明有效口径并拒绝续跑', async (t) => {
+test('预算: effective 超预算保留结果、错误字段注明有效口径；队长唤醒可豁免继续', async (t) => {
   const env = await setup(
     { tokenBudget: 40000, maxTurnsPerChild: 4, maxChildrenPerParent: 1 },
     { forceQueue: true }
@@ -1574,15 +1578,15 @@ test('预算: effective 超预算保留结果、错误字段注明有效口径�
   assert.equal(notice.hasResult, true);
   assert.equal(notice.resultSummary, '有效口径超预算前的结果');
 
-  await assert.rejects(
-    env.manager.sendMessage({ fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '继续' }),
-    (e) => e.code === 'ELIMIT' && e.reason === 'token_budget' &&
-      e.budgetBasis === 'effective' &&
-      e.spentTokens === 44367 && e.budgetTokens === 40000 &&
-      e.tokensUsed === 44367 && e.tokensRemaining === 0 &&
-      e.rawTokens === 412623 && e.uncachedInputTokens === 15198
-  );
-  assert.equal(env.service.calls.notifyAgent.length, 0);
+  const woke = await env.manager.sendMessage({
+    fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '继续'
+  });
+  assert.equal(woke.ok, true);
+  assert.equal(env.service.calls.notifyAgent.length, 1);
+  const afterWake = env.manager.getTask(a.jobId);
+  assert.equal(afterWake.budgetExempt, true);
+  assert.equal(afterWake.tokenBudget, 0);
+  assert.equal(afterWake.budgetExceeded, false);
 });
 
 test('listTasks/getTask: queued/running/done/error/cancelled 摘要与父会话过滤', async (t) => {

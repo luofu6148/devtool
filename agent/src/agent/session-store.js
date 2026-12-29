@@ -602,7 +602,7 @@
         'createdAt', 'startedAt', 'finishedAt', 'durationMs', 'lastRunDurationMs',
         'totalDurationMs', 'turns', 'timeBudgetMs', 'timeoutTriggered', 'timedOut',
         'tokenBudget', 'tokensUsed', 'tokensRemaining',
-        'budgetExceeded', 'budgetBasis', 'hasResult', 'text'].forEach(function (k) {
+        'budgetExceeded', 'budgetBasis', 'budgetExempt', 'hasResult', 'text'].forEach(function (k) {
         if (payload[k] !== undefined) entry[k] = AG.cloneJson(payload[k]);
       });
     }
