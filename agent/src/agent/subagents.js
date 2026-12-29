@@ -13,7 +13,7 @@
    *      maxMessagesPerPair?, maxTotalMessageChars?, timeBudgetMs?,
    *      tokenBudget?, pollMs?, cancelTimeoutMs?, resultSummaryMaxChars? })
    *      tokenBudget 按子代理会话累计的有效 tokens 计：
-   *      uncachedInputTokens + outputTokens（缓存命中不占预算；默认 120000，0=不限）。
+   *      uncachedInputTokens + outputTokens（缓存命中不占预算；默认 0=不限，只有显式配置才启用硬预算）。
    *      tokenBudget 会同步给 service/loop，在模型 step 边界检查并停止新请求。
    *  - spawn({ parentSessionId, parentAgentId, brief, title? })
    *  - fork({ parentSessionId, parentAgentId, brief, title? })
@@ -43,7 +43,7 @@
   // 子代理默认不设时间上限（0=不限）；只有会话设置或显式 options.timeBudgetMs > 0 才计时。
   var DEFAULT_TIME_BUDGET_MS = 0;
   var MAX_TIME_BUDGET_MS = 86400000;
-  var DEFAULT_TOKEN_BUDGET = 120000;
+  var DEFAULT_TOKEN_BUDGET = 0;
   var DEFAULT_POLL_MS = 100;
   var DEFAULT_CANCEL_TIMEOUT_MS = 500;
   var DEFAULT_RESULT_SUMMARY_CHARS = 4000;

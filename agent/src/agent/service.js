@@ -14,7 +14,7 @@
   var DEFAULT_SUBAGENT_DIGEST_DELAY_MS = 40;
   var DEFAULT_SUBAGENT_DIGEST_RETRY_MS = 250;
   var DEFAULT_MAX_CONSECUTIVE_WAKES = 3;
-  var DEFAULT_SUBAGENT_TOKEN_BUDGET = 120000;
+  var DEFAULT_SUBAGENT_TOKEN_BUDGET = 0;
   var MIN_SUBAGENT_TIME_LIMIT_MS = 1000;
   var MAX_SUBAGENT_TIME_LIMIT_MS = 86400000;
 
@@ -104,7 +104,7 @@
     var autoTitle = options.autoTitle !== false;
     var loopOptions = Object.assign({}, options.loopOptions || {});
     /*
-     * 子代理有效 token 预算（默认 120000，0=不限）。
+     * 子代理有效 token 预算（默认 0=不限；只有显式配置才启用硬预算）。
      * 只用于子代理 run；根会话不传预算、不受影响。manager 创建后会通过
      * setSubagentTokenBudget 把自身的 tokenBudget 同步过来，保证与续跑拒绝同一口径。
      */

@@ -1499,7 +1499,7 @@
       id: 'subagent.spawn',
       title: '启动子代理（新上下文）',
       risk: 'write',
-      description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史/当前回合；按自己的上下文/预算运行。完成后父会话收到摘要；子代理不能向用户提问，开发者模式默认不继承（仅当队长会话开启开发者模式且允许子代理继承时可用 runtime_topEval，仍受审批/审计/审计策略约束），confirm 需确认的操作会被拒绝。完成后可用 send_message 继续（新一轮 run，受轮次/预算限制）。',
+      description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史/当前回合；按自己的上下文/轮次预算运行；token 用量默认只统计、不设硬上限。完成后父会话收到摘要；子代理不能向用户提问，开发者模式默认不继承（仅当队长会话开启开发者模式且允许子代理继承时可用 runtime_topEval，仍受审批/审计/审计策略约束），confirm 需确认的操作会被拒绝。完成后可用 send_message 继续（新一轮 run，受轮次预算限制）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1515,7 +1515,7 @@
       id: 'subagent.fork',
       title: '启动子代理（继承父历史投影）',
       risk: 'write',
-      description: '启动一个继承父会话已完成边界压缩投影的子代理。它不包含父当前进行中的回合，也看不到父当前工具调用之后的新内容；父历史受 B0 预算/压缩约束。其余同 spawn：独立上下文/预算、完成后父摘要、开发者模式默认不继承、完成后可用 send_message 继续（受轮次/预算限制）。',
+      description: '启动一个继承父会话已完成边界压缩投影的子代理。它不包含父当前进行中的回合，也看不到父当前工具调用之后的新内容；父历史受 B0 预算/压缩约束。其余同 spawn：独立上下文/轮次预算、完成后父摘要、开发者模式默认不继承、完成后可用 send_message 继续（受轮次预算限制）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1531,7 +1531,7 @@
       id: 'send_message',
       title: '给队友发消息',
       risk: 'read',
-      description: '向同一根树内的父代理/子代理/兄弟代理发消息。to 用 agentId 或 parent（父代理）；消息附带发送者身份，进入接收者收件箱：运行中在下一模型 step 前处理，空闲时启动一次 run；不是同回合即时 steer。已结束的子代理可在轮次/预算内继续（新一轮 run）；有消息/长度/轮次预算与防循环上限。',
+      description: '向同一根树内的父代理/子代理/兄弟代理发消息。to 用 agentId 或 parent（父代理）；消息附带发送者身份，进入接收者收件箱：运行中在下一模型 step 前处理，空闲时启动一次 run；不是同回合即时 steer。已结束的子代理可在轮次预算内继续（新一轮 run）；有消息/长度/轮次预算与防循环上限。',
       inputSchema: {
         type: 'object',
         properties: {

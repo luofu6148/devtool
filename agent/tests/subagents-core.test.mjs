@@ -1195,6 +1195,44 @@ test('预算: tokenBudget 超额按有效 usage 口径标记 token_budget', asyn
   assert.ok(notice.text.includes('token_budget'));
 });
 
+test('预算: 未配置 tokenBudget 时默认 0（不限），大 usage 不触发 token_budget', async (t) => {
+  const env = await setup(
+    { tokenBudget: undefined, timeBudgetMs: 60000 },
+    {
+      getContext: {
+        // 远超旧默认 120000 的有效 token
+        usage: { session: { promptTokens: 180000, outputTokens: 20000 }, agents: [] },
+        cache: { hitRate: 0 }
+      }
+    }
+  );
+  t.after(() => env.manager.dispose());
+  assert.equal(env.manager.tokenBudget, 0, '默认应不限 token 预算');
+  const root = await initRoot(env);
+  const a = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '大 usage 任务' });
+  env.service.emit('run:start', { sessionId: a.sessionId, runId: 'run_unlimited' });
+  await waitFor(() => env.manager.getTask(a.jobId).turns === 1);
+  env.service.emit('run:finish', {
+    sessionId: a.sessionId,
+    runId: 'run_unlimited',
+    status: 'done',
+    finalText: '结果保留',
+    error: null
+  });
+  await waitFor(() => env.service.calls.notifyFinished.length === 1);
+  const notice = env.service.calls.notifyFinished[0];
+  assert.equal(notice.state, 'done');
+  assert.equal(notice.ok, true);
+  assert.equal(notice.error, null);
+  assert.equal(notice.tokenBudget, 0);
+  assert.equal(notice.budgetExceeded, false);
+  const task = env.manager.getTask(a.jobId);
+  assert.equal(task.state, 'done');
+  assert.equal(task.tokenBudget, 0);
+  assert.equal(task.budgetExceeded, false);
+  assert.equal(task.tokensUsed, 200000);
+});
+
 test('摘要字段: turns、最后一轮/总耗时、token 预算累计与已用/剩余', async (t) => {
   const env = await setup(
     { tokenBudget: 100, maxTurnsPerChild: 4, maxChildrenPerParent: 1 },
