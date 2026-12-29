@@ -1,0 +1,510 @@
+/* devtool ui.css — 面板内部样式（移动优先、大触控、无 hover 依赖、明暗兼容）。
+ * 仅使用 styles.css 的 --dt-* 变量，不重定义变量；选择器统一以 #devtool-v2-root 开头
+ * （shell 注入 Shadow DOM 时会替换成 :host）。不引入外部资源。
+ */
+
+/* ================================================================== *
+ * 0. 面板内通用补充（prompt / bottom sheet）
+ * ================================================================== */
+#devtool-v2-root .dt-ui-prompt-backdrop { z-index: 60; }
+#devtool-v2-root .dt-ui-prompt .dt-modal-body { padding-top: 4px; }
+#devtool-v2-root .dt-ui-prompt-msg { white-space: pre-wrap; word-break: break-word; color: var(--dt-muted); font-size: 12.5px; line-height: 1.6; margin-bottom: 8px; }
+#devtool-v2-root .dt-ui-prompt-input { min-height: 44px; font-size: 15px; font-family: var(--dt-mono); }
+#devtool-v2-root .dt-ui-prompt-hint { font-size: 11px; margin-top: 6px; line-height: 1.5; }
+#devtool-v2-root .dt-ui-sheet-backdrop { z-index: 60; align-items: flex-end; }
+#devtool-v2-root .dt-ui-sheet {
+  width: min(100%, 480px); display: flex; flex-direction: column; gap: 6px;
+  background: var(--dt-surface); border: 1px solid var(--dt-border-strong);
+  border-radius: 18px; padding: 8px; box-shadow: var(--dt-shadow);
+  max-height: 82dvh; overflow: auto;
+}
+#devtool-v2-root .dt-ui-sheet-title { padding: 8px 10px 4px; font-size: 12px; color: var(--dt-muted); word-break: break-all; font-family: var(--dt-mono); }
+#devtool-v2-root .dt-ui-sheet-item {
+  appearance: none; border: 1px solid var(--dt-border); background: var(--dt-surface2);
+  color: var(--dt-text); min-height: 46px; padding: 9px 12px; border-radius: 12px;
+  font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; touch-action: manipulation;
+}
+#devtool-v2-root .dt-ui-sheet-item:active { transform: scale(.985); }
+#devtool-v2-root .dt-ui-sheet-item.is-danger { color: var(--dt-danger); border-color: rgba(255, 107, 122, .42); }
+#devtool-v2-root .dt-ui-sheet-item.is-disabled { opacity: .45; }
+#devtool-v2-root .dt-ui-sheet-cancel { text-align: center; background: transparent; margin-top: 2px; color: var(--dt-muted); }
+#devtool-v2-root .dt-ws-flex1 { flex: 1; }
+#devtool-v2-root .dt-ws-tab-badge { font-size: 10px; font-weight: 700; color: var(--dt-muted); margin-left: 1px; }
+#devtool-v2-root .dt-ws-tab-badge.is-err { color: #fff; background: var(--dt-danger); border-radius: 999px; padding: 1px 5px; }
+
+/* ask_user 提问模态：与审批共用队列，展示在同一个 dt-modal 壳内。 */
+#devtool-v2-root .dt-ask-modal { width: min(100%, 600px); }
+#devtool-v2-root .dt-ask-body { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+#devtool-v2-root .dt-ask-source { font: 11px/1.5 var(--dt-mono); color: var(--dt-faint); word-break: break-word; }
+#devtool-v2-root .dt-ask-hint { font-size: 11.5px; line-height: 1.55; color: var(--dt-faint); }
+#devtool-v2-root .dt-ask-q { border: 1px solid var(--dt-border); background: var(--dt-surface2); border-radius: 12px; padding: 10px 11px; }
+#devtool-v2-root .dt-ask-qhead { margin-bottom: 8px; }
+#devtool-v2-root .dt-ask-header {
+  display: inline-block; font-size: 10px; font-weight: 700; color: var(--dt-accent);
+  background: var(--dt-accent-soft); border-radius: 999px; padding: 2px 7px; margin-bottom: 5px;
+}
+#devtool-v2-root .dt-ask-question { color: var(--dt-text); font-weight: 650; font-size: 13.5px; line-height: 1.55; word-break: break-word; }
+#devtool-v2-root .dt-ask-options { display: flex; flex-direction: column; gap: 6px; margin-bottom: 7px; }
+#devtool-v2-root .dt-ask-option {
+  display: flex; align-items: flex-start; gap: 8px; min-height: 42px; padding: 8px 9px;
+  border: 1px solid var(--dt-border); border-radius: 10px; background: var(--dt-surface);
+  cursor: pointer; touch-action: manipulation;
+}
+#devtool-v2-root .dt-ask-option:active { transform: scale(.995); }
+#devtool-v2-root .dt-ask-option input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--dt-accent); }
+#devtool-v2-root .dt-ask-option-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#devtool-v2-root .dt-ask-option-label { color: var(--dt-text); font-size: 13px; font-weight: 600; line-height: 1.4; word-break: break-word; }
+#devtool-v2-root .dt-ask-option-desc { color: var(--dt-muted); font-size: 11.5px; line-height: 1.5; word-break: break-word; }
+#devtool-v2-root .dt-ask-custom {
+  width: 100%; min-height: 42px; resize: vertical; border: 1px solid var(--dt-border);
+  border-radius: 10px; background: var(--dt-surface); color: var(--dt-text);
+  font-family: inherit; font-size: 13px; line-height: 1.55; padding: 8px 10px;
+}
+#devtool-v2-root .dt-ask-custom:focus { border-color: var(--dt-accent); box-shadow: 0 0 0 2px var(--dt-accent-soft); }
+#devtool-v2-root .dt-ask-error { color: var(--dt-danger); font-size: 11.5px; line-height: 1.5; margin-top: 6px; }
+#devtool-v2-root .dt-ask-error:empty { display: none; }
+
+/* Agent JSON 包装载器面板 */
+#devtool-v2-root .dt-agent-loader { color: var(--dt-muted); font-size: 13px; line-height: 1.65; }
+#devtool-v2-root .dt-agent-loader-title { color: var(--dt-text); font-size: 15px; font-weight: 700; }
+#devtool-v2-root .dt-agent-loader-note { font-size: 11.5px; line-height: 1.55; color: var(--dt-faint); word-break: break-word; }
+#devtool-v2-root .dt-agent-loader-card {
+  display: flex; flex-direction: column; gap: 3px; padding: 10px 11px;
+  border: 1px solid var(--dt-border); border-radius: 12px; background: var(--dt-surface2);
+}
+#devtool-v2-root .dt-agent-loader-strong { color: var(--dt-text); font-size: 13.5px; font-weight: 700; }
+#devtool-v2-root .dt-agent-loader-mono { font: 11px/1.55 var(--dt-mono); color: var(--dt-muted); word-break: break-all; }
+#devtool-v2-root .dt-agent-loader-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#devtool-v2-root .dt-agent-loader-file {
+  min-width: 0; flex: 1; color: var(--dt-muted); font-size: 11.5px;
+  border: 1px solid var(--dt-border); border-radius: 10px; padding: 7px 8px; background: var(--dt-bg);
+}
+#devtool-v2-root .dt-agent-loader-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#devtool-v2-root .dt-agent-loader-actions .dt-btn { min-height: 38px; }
+#devtool-v2-root .dt-agent-loader-status { font-size: 11.5px; line-height: 1.55; color: var(--dt-muted); word-break: break-word; }
+#devtool-v2-root .dt-agent-loader-status.is-ok { color: var(--dt-ok); }
+#devtool-v2-root .dt-agent-loader-status.is-err { color: var(--dt-danger); }
+
+/* ================================================================== *
+ * 1. 工作区
+ * ================================================================== */
+#devtool-v2-root .dt-ws { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-ws .dt-ws-wsbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: none; overflow: visible; padding-bottom: 2px; row-gap: 6px; }
+#devtool-v2-root .dt-ws .dt-ws-wsbar::-webkit-scrollbar { display: none; }
+#devtool-v2-root .dt-ws-wslabel { font-size: 11px; color: var(--dt-muted); font-weight: 600; flex: none; }
+#devtool-v2-root .dt-ws .dt-ws-wssel { width: auto; min-width: 104px; max-width: 46vw; min-height: 36px; padding: 5px 8px; font-size: 12.5px; flex: none; }
+#devtool-v2-root .dt-ws .dt-ws-wsbar .dt-btn { flex: none; min-height: 36px; }
+#devtool-v2-root .dt-ws-tabs { flex: none; padding-left: 2px; padding-right: 2px; }
+#devtool-v2-root .dt-ws-tab { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
+#devtool-v2-root .dt-ws-main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-ws-side,
+#devtool-v2-root .dt-ws-code,
+#devtool-v2-root .dt-ws-preview,
+#devtool-v2-root .dt-ws-consolepane { display: none; min-height: 0; }
+#devtool-v2-root .dt-ws[data-view="files"] .dt-ws-side { display: flex; flex: 1; }
+#devtool-v2-root .dt-ws[data-view="code"] .dt-ws-code { display: flex; flex: 1; }
+#devtool-v2-root .dt-ws[data-view="preview"] .dt-ws-preview { display: flex; flex: 1; }
+#devtool-v2-root .dt-ws[data-view="console"] .dt-ws-consolepane { display: flex; flex: 1; }
+
+/* 文件树侧栏 */
+#devtool-v2-root .dt-ws-side { flex-direction: column; gap: 5px; }
+#devtool-v2-root .dt-ws-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; flex: none; min-height: 28px; font-size: 11px; }
+#devtool-v2-root .dt-ws-crumb {
+  appearance: none; border: 0; background: transparent; color: var(--dt-muted); font: inherit;
+  padding: 5px 6px; border-radius: 7px; cursor: pointer; touch-action: manipulation; max-width: 46vw;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#devtool-v2-root .dt-ws-crumb:active { background: var(--dt-surface2); }
+#devtool-v2-root .dt-ws-cwdcap { color: var(--dt-faint); font-size: 10px; margin-left: 4px; }
+#devtool-v2-root .dt-ws-treebar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex: none; }
+#devtool-v2-root .dt-ws-treebar .dt-btn { min-height: 36px; }
+#devtool-v2-root .dt-ws-tree {
+  flex: 1; min-height: 180px; overflow: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm);
+  background: var(--dt-surface); padding: 4px;
+}
+#devtool-v2-root .dt-tree-row.dt-ws-row {
+  display: flex; align-items: center; gap: 5px; min-height: 42px; padding: 2px 4px;
+  border-radius: 9px; cursor: pointer; touch-action: manipulation; user-select: none;
+}
+#devtool-v2-root .dt-ws-row:active { background: var(--dt-surface2); }
+#devtool-v2-root .dt-ws-row.is-selected { background: var(--dt-accent-soft); }
+#devtool-v2-root .dt-ws-row.is-picked { background: var(--dt-accent-soft); }
+#devtool-v2-root .dt-ws-check {
+  flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--dt-muted); font-size: 19px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; touch-action: manipulation;
+}
+#devtool-v2-root .dt-ws-check.is-on { color: var(--dt-accent); }
+#devtool-v2-root .dt-ws-row.is-current .dt-ws-name { color: var(--dt-accent); font-weight: 700; }
+#devtool-v2-root .dt-ws-caret { flex: none; width: 18px; text-align: center; color: var(--dt-muted); font-size: 11px; }
+#devtool-v2-root .dt-ws-caret.is-leaf { visibility: hidden; }
+#devtool-v2-root .dt-ws-ico {
+  flex: none; width: 26px; min-height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px; font: 700 9.5px/1 var(--dt-mono); letter-spacing: -.2px;
+  background: var(--dt-surface3); color: var(--dt-muted);
+}
+#devtool-v2-root .dt-ws-ico.ico-dir { color: var(--dt-accent); background: var(--dt-accent-soft); }
+#devtool-v2-root .dt-ws-ico.ico-html { color: #ff9d6c; }
+#devtool-v2-root .dt-ws-ico.ico-css { color: #6fb7ff; }
+#devtool-v2-root .dt-ws-ico.ico-js { color: #f1d15b; }
+#devtool-v2-root .dt-ws-ico.ico-ts { color: #7fb4ff; }
+#devtool-v2-root .dt-ws-ico.ico-json { color: #8fe3a8; }
+#devtool-v2-root .dt-ws-ico.ico-img { color: #d6a4ff; }
+#devtool-v2-root .dt-ws-ico.ico-py { color: #6fb7ff; }
+#devtool-v2-root .dt-ws-ico.ico-sh { color: #8fe3a8; }
+#devtool-v2-root .dt-ws-ico.ico-cfg { color: #c6a7ff; }
+#devtool-v2-root .dt-ws-ico.ico-sql { color: #f1c45b; }
+#devtool-v2-root .dt-ws-ico.ico-bin { color: #ffb86c; }
+#devtool-v2-root .dt-ws-bininfo { display: flex; flex-direction: column; gap: 8px; width: 100%; max-height: 100%; overflow: auto; align-items: stretch; text-align: left; }
+#devtool-v2-root .dt-ws-binname { font: 600 12px/1.4 var(--dt-mono); color: var(--dt-text); word-break: break-all; }
+#devtool-v2-root .dt-ws-binmeta { font-size: 11.5px; color: var(--dt-muted); line-height: 1.6; }
+#devtool-v2-root .dt-ws-binacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+#devtool-v2-root .dt-ws-hex { margin: 0; padding: 10px; border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); background: var(--dt-surface); color: var(--dt-text); font: 11px/1.55 var(--dt-mono); white-space: pre; overflow: auto; -webkit-overflow-scrolling: touch; }
+#devtool-v2-root .dt-ws-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#devtool-v2-root .dt-ws-size { flex: none; font-size: 10px; color: var(--dt-faint); font-family: var(--dt-mono); }
+#devtool-v2-root .dt-snap-version-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#devtool-v2-root .dt-snap-version-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#devtool-v2-root .dt-snap-version-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--dt-faint); font-family: var(--dt-mono); }
+#devtool-v2-root .dt-snap-selcount { flex: none; font-size: 11px; line-height: 1.2; padding: 0 3px; white-space: nowrap; }
+#devtool-v2-root .dt-snap-restore { flex: none; min-height: 26px !important; padding: 0 6px !important; font-size: 10.5px; white-space: nowrap; }
+#devtool-v2-root .dt-ws-treebar .dt-btn.danger:disabled { opacity: .45; }
+#devtool-v2-root .dt-ws-more { flex: none; min-width: 34px !important; min-height: 34px !important; padding: 0 !important; font-size: 17px; line-height: 1; color: var(--dt-muted); }
+
+/* 编辑区 */
+#devtool-v2-root .dt-ws-code { flex-direction: column; gap: 5px; }
+#devtool-v2-root .dt-ws-filebar { display: flex; align-items: center; gap: 5px; flex: none; min-height: 34px; }
+#devtool-v2-root .dt-ws-filebar .dt-btn { min-height: 36px; }
+#devtool-v2-root .dt-ws-filepath {
+  flex: 1; min-width: 0; font: 600 11.5px/1.4 var(--dt-mono); color: var(--dt-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#devtool-v2-root .dt-ws-filepath.is-dirty { color: var(--dt-warn); }
+#devtool-v2-root .dt-ws-editorwrap { flex: 1; min-height: 0; display: flex; }
+#devtool-v2-root .dt-ws-textarea {
+  flex: 1; width: 100%; height: 100%; min-height: 220px; resize: none;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font: 13px/1.58 var(--dt-mono); padding: 10px; tab-size: 2;
+  border-radius: var(--dt-radius-sm); background: var(--dt-surface); color: var(--dt-text);
+  caret-color: var(--dt-accent);
+}
+#devtool-v2-root .dt-ws-codebar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; flex: none; padding: 2px 0 4px; }
+#devtool-v2-root .dt-ws-codebar .dt-btn { min-height: 34px; }
+#devtool-v2-root .dt-btn.active { border-color: var(--dt-accent); background: var(--dt-accent-soft); color: var(--dt-text); }
+#devtool-v2-root .dt-ws-exechint { flex: 0 0 100%; font-size: 11px; line-height: 1.5; color: var(--dt-faint); padding: 1px 1px 0; }
+#devtool-v2-root .dt-ws-exechint.is-danger { color: var(--dt-danger); font-weight: 600; }
+#devtool-v2-root .dt-ws-exechint.is-warn { color: var(--dt-warn); }
+#devtool-v2-root .dt-ws-imgwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 8px; border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); background: var(--dt-surface); overflow: auto; }
+#devtool-v2-root .dt-ws-img { max-width: 100%; max-height: 62vh; height: auto; border-radius: 8px; background: repeating-conic-gradient(var(--dt-surface2) 0% 25%, transparent 0% 50%) 50% / 18px 18px; }
+#devtool-v2-root .dt-ws-imginfo { font: 11px/1.5 var(--dt-mono); text-align: center; word-break: break-all; }
+#devtool-v2-root .dt-ws-empty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 140px; padding: 16px; border: 1px dashed var(--dt-border); border-radius: var(--dt-radius-sm); }
+
+/* 预览 */
+#devtool-v2-root .dt-ws-preview { flex-direction: column; gap: 5px; }
+#devtool-v2-root .dt-ws-pvbar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; flex: none; }
+#devtool-v2-root .dt-ws-pvbar .dt-btn { min-height: 36px; }
+#devtool-v2-root .dt-ws-pvtarget { flex: 1 1 100%; min-width: 0; font: 500 11px/1.5 var(--dt-mono); color: var(--dt-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#devtool-v2-root .dt-ws-widths { display: inline-flex; gap: 4px; }
+#devtool-v2-root .dt-ws-widths .dt-chip { min-height: 32px; padding: 0 9px; }
+#devtool-v2-root .dt-ws-auto { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--dt-muted); min-height: 34px; padding: 0 3px; }
+#devtool-v2-root .dt-ws-auto input { width: 16px; height: 16px; accent-color: var(--dt-accent); }
+#devtool-v2-root .dt-ws-stage {
+  flex: 1; min-height: 260px; display: flex; justify-content: center; align-items: stretch;
+  overflow: auto; padding: 6px; border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm);
+  background: var(--dt-bg);
+}
+#devtool-v2-root .dt-ws-iframe { flex: 1 1 auto; width: 100%; height: 100%; min-height: 260px; border: 0; border-radius: 8px; background: #fff; display: block; }
+#devtool-v2-root .dt-ws-stage.is-mobile .dt-ws-iframe { flex: 0 0 auto; width: min(100%, 430px); max-width: 430px; }
+#devtool-v2-root .dt-ws-stage.is-desktop .dt-ws-iframe { width: 100%; max-width: none; }
+
+/* 全屏预览 */
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-wsbar,
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-tabs,
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-side,
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-code,
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-consolepane { display: none !important; }
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-main { display: block; }
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-preview {
+  display: flex !important; position: fixed; inset: 0; z-index: 40;
+  padding: calc(8px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom));
+  background: var(--dt-bg); border-radius: 0; gap: 6px;
+}
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-stage { min-height: 0; flex: 1; border-radius: 10px; }
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-iframe { min-height: 0; border-radius: 10px; }
+#devtool-v2-root .dt-ws.dt-ws-preview-full .dt-ws-stage.is-mobile .dt-ws-iframe { width: min(100%, 430px); }
+
+/* 控制台 */
+#devtool-v2-root .dt-ws-consolepane { flex-direction: column; gap: 4px; }
+#devtool-v2-root .dt-ws-conbar { display: flex; align-items: center; gap: 5px; flex: none; min-height: 34px; }
+#devtool-v2-root .dt-ws-contitle { font-weight: 700; font-size: 12.5px; }
+#devtool-v2-root .dt-ws-concount { font-size: 11px; }
+#devtool-v2-root .dt-ws-conbar .dt-btn { min-height: 34px; }
+#devtool-v2-root .dt-ws-logs {
+  flex: 1; min-height: 110px; overflow: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm);
+  background: var(--dt-bg); padding: 6px 8px; font: 11.5px/1.55 var(--dt-mono);
+}
+#devtool-v2-root .dt-ws-log { padding: 2px 0 3px; border-bottom: 1px dashed rgba(140, 160, 220, .12); white-space: pre-wrap; word-break: break-word; color: var(--dt-text); }
+#devtool-v2-root .dt-ws-log:last-child { border-bottom: 0; }
+#devtool-v2-root .dt-log-text { display: block; white-space: pre-wrap; word-break: break-word; }
+#devtool-v2-root .dt-ws-log.dt-log-warn .dt-log-text { color: var(--dt-warn); }
+#devtool-v2-root .dt-ws-log.dt-log-error .dt-log-text { color: var(--dt-danger); }
+#devtool-v2-root .dt-ws-log.dt-log-info .dt-log-text { color: var(--dt-text); }
+#devtool-v2-root .dt-ws-log.dt-log-debug .dt-log-text { color: var(--dt-muted); }
+#devtool-v2-root .dt-ws-log.dt-log-sys .dt-log-text { color: var(--dt-faint); }
+#devtool-v2-root .dt-ws-log.dt-log-result .dt-log-text { color: var(--dt-ok); }
+#devtool-v2-root .dt-log-stack { display: block; margin-top: 2px; color: var(--dt-faint); font-size: 10.5px; white-space: pre-wrap; word-break: break-word; }
+#devtool-v2-root .dt-ws-evalrow { display: flex; align-items: center; gap: 5px; flex: none; }
+#devtool-v2-root .dt-ws-evalprompt { color: var(--dt-accent); font: 700 13px/1 var(--dt-mono); flex: none; }
+#devtool-v2-root .dt-ws-evalinput { flex: 1; min-width: 0; min-height: 40px; font: 12px/1.4 var(--dt-mono); padding: 7px 9px; }
+#devtool-v2-root .dt-ws-evalrow .dt-btn { min-height: 40px; }
+
+/* 宽屏分栏（由 JS ResizeObserver 根据容器宽度加 .dt-ws-wide；容器 ≥840px） */
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-tabs { display: none; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-wsbar { flex-wrap: wrap; overflow: visible; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-main {
+  display: grid; gap: 8px;
+  grid-template-columns: minmax(148px, .85fr) minmax(0, 1.45fr) minmax(0, 1.45fr);
+  grid-template-rows: minmax(0, 1fr) minmax(128px, .36fr);
+}
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-side { display: flex !important; flex-direction: column; grid-column: 1; grid-row: 1 / span 2; min-height: 0; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-code { display: flex !important; grid-column: 2; grid-row: 1; min-height: 0; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-preview { display: flex !important; grid-column: 3; grid-row: 1; min-height: 0; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-consolepane { display: flex !important; grid-column: 2 / span 2; grid-row: 2; min-height: 0; }
+#devtool-v2-root .dt-ws.dt-ws-wide .dt-ws-tree { min-height: 0; }
+
+/* ================================================================== *
+ * 2. 命令台
+ * ================================================================== */
+#devtool-v2-root .dt-cmd { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-cmd-top { flex: none; }
+#devtool-v2-root .dt-cmd-hint-title { font-weight: 700; font-size: 13px; }
+#devtool-v2-root .dt-cmd-wshint { font: 11px/1.5 var(--dt-mono); margin-top: 3px; }
+#devtool-v2-root .dt-cmd-hint-text { font-size: 11px; margin-top: 3px; line-height: 1.55; }
+#devtool-v2-root .dt-cmd-quick { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+#devtool-v2-root .dt-cmd-quick .dt-btn { min-height: 38px; }
+#devtool-v2-root .dt-cmd-out {
+  flex: 1; min-height: 170px; overflow: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm);
+  background: var(--dt-bg); padding: 8px; font: 12px/1.55 var(--dt-mono);
+}
+#devtool-v2-root .dt-cmd-entry { margin-bottom: 5px; }
+#devtool-v2-root .dt-cmd-pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; color: var(--dt-text); }
+#devtool-v2-root .dt-cmd-cmdpre { color: var(--dt-accent); font-weight: 700; }
+#devtool-v2-root .dt-cmd-err .dt-cmd-pre { color: var(--dt-danger); }
+#devtool-v2-root .dt-cmd-sys .dt-cmd-pre { color: var(--dt-faint); }
+#devtool-v2-root .dt-cmd-form { display: flex; align-items: center; gap: 6px; flex: none; padding-bottom: 2px; }
+#devtool-v2-root .dt-cmd-prompt { color: var(--dt-accent); font: 700 14px/1 var(--dt-mono); flex: none; }
+#devtool-v2-root .dt-cmd-input { flex: 1; min-width: 0; min-height: 44px; font: 13px/1.4 var(--dt-mono); padding: 8px 10px; }
+#devtool-v2-root .dt-cmd-run { min-height: 44px; padding: 0 14px; flex: none; }
+
+/* ================================================================== *
+ * 3. 封测 / 打包
+ * ================================================================== */
+#devtool-v2-root .dt-pack { min-height: 0; }
+#devtool-v2-root .dt-pack-hint { background: linear-gradient(135deg, var(--dt-surface2), var(--dt-surface)); border-color: var(--dt-border-strong); }
+#devtool-v2-root .dt-pack-hint-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+#devtool-v2-root .dt-pack-hint-text { font-size: 11.5px; line-height: 1.6; color: var(--dt-muted); margin-top: 3px; }
+#devtool-v2-root .dt-pack-sec { display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-pack-h3 { margin: 2px 0 0; font-size: 13px; font-weight: 700; }
+#devtool-v2-root .dt-pack-opt-title { font-size: 12px; font-weight: 700; color: var(--dt-muted); margin-bottom: 2px; }
+#devtool-v2-root .dt-pack-opt { display: flex; align-items: flex-start; gap: 8px; min-height: 40px; padding: 4px 0; font-size: 13px; line-height: 1.5; cursor: pointer; touch-action: manipulation; }
+#devtool-v2-root .dt-pack-opt input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--dt-accent); flex: none; }
+#devtool-v2-root .dt-pack-opt.is-core { color: var(--dt-text); font-weight: 600; }
+#devtool-v2-root .dt-pack-est { font-size: 11.5px; line-height: 1.5; margin-top: 4px; }
+#devtool-v2-root .dt-pack-note { font-size: 11.5px; line-height: 1.6; margin-top: 5px; }
+#devtool-v2-root .dt-pack-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+#devtool-v2-root .dt-pack-actions .dt-btn { min-height: 42px; flex: 1 1 auto; }
+#devtool-v2-root .dt-pack-lastrow { display: flex; flex-wrap: wrap; gap: 6px; }
+#devtool-v2-root .dt-pack-lastrow .dt-btn { min-height: 38px; }
+#devtool-v2-root .dt-pack-dlhint { font-size: 11px; line-height: 1.55; margin-top: 2px; }
+#devtool-v2-root .dt-pack-dlhint.is-used { color: var(--dt-warn); }
+#devtool-v2-root .dt-pack-result { display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-pack-progress { padding: 10px; font-size: 12px; line-height: 1.6; border: 1px dashed var(--dt-border); border-radius: var(--dt-radius-sm); }
+#devtool-v2-root .dt-pack-status { border-radius: var(--dt-radius-sm); padding: 9px 10px; border: 1px solid var(--dt-border); background: var(--dt-surface); }
+#devtool-v2-root .dt-pack-status.is-ok { border-color: rgba(84, 209, 140, .55); }
+#devtool-v2-root .dt-pack-status.is-err { border-color: rgba(255, 107, 122, .55); }
+#devtool-v2-root .dt-pack-status-title { font-weight: 700; font-size: 13px; }
+#devtool-v2-root .dt-pack-status.is-ok .dt-pack-status-title { color: var(--dt-ok); }
+#devtool-v2-root .dt-pack-status.is-err .dt-pack-status-title { color: var(--dt-danger); }
+#devtool-v2-root .dt-pack-status-sub { font-size: 11px; color: var(--dt-muted); line-height: 1.55; margin-top: 3px; }
+#devtool-v2-root .dt-pack-kv { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 7px 9px; background: var(--dt-surface); }
+#devtool-v2-root .dt-pack-kvrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 2px 0; font-size: 11.5px; }
+#devtool-v2-root .dt-pack-k { color: var(--dt-muted); min-width: 84px; font-size: 11px; flex: none; }
+#devtool-v2-root .dt-pack-v { flex: 1; min-width: 0; word-break: break-all; font: 11px/1.55 var(--dt-mono); }
+#devtool-v2-root .dt-pack-buildid { color: var(--dt-accent); font-weight: 700; }
+#devtool-v2-root .dt-pack-hash { color: var(--dt-text); }
+#devtool-v2-root .dt-pack-split { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 7px 9px; background: var(--dt-surface); }
+#devtool-v2-root .dt-pack-splittitle { font-size: 11.5px; font-weight: 700; color: var(--dt-muted); margin-bottom: 4px; }
+#devtool-v2-root .dt-pack-sizerow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 2.5px 0; font-size: 11px; }
+#devtool-v2-root .dt-pack-sizelabel { color: var(--dt-muted); flex: 1 1 40%; min-width: 100px; }
+#devtool-v2-root .dt-pack-sizenote { font-size: 10px; }
+#devtool-v2-root .dt-pack-sizeval { font-family: var(--dt-mono); color: var(--dt-text); flex: none; margin-left: auto; }
+#devtool-v2-root .dt-pack-barwrap { padding: 4px 0 2px; }
+#devtool-v2-root .dt-pack-bar { height: 10px; }
+#devtool-v2-root .dt-pack-barlabel { font-size: 11px; line-height: 1.5; margin-top: 4px; }
+#devtool-v2-root .dt-pack-errors, #devtool-v2-root .dt-pack-warnings { border-radius: var(--dt-radius-sm); padding: 8px 9px; font-size: 11.5px; line-height: 1.6; }
+#devtool-v2-root .dt-pack-errors { border: 1px solid rgba(255, 107, 122, .45); background: rgba(255, 107, 122, .08); color: var(--dt-danger); }
+#devtool-v2-root .dt-pack-warnings { border: 1px solid rgba(241, 196, 91, .45); background: rgba(241, 196, 91, .08); color: var(--dt-warn); }
+#devtool-v2-root .dt-pack-err-title, #devtool-v2-root .dt-pack-warn-title { font-weight: 700; margin-bottom: 3px; }
+#devtool-v2-root .dt-pack-err-item, #devtool-v2-root .dt-pack-warn-item { word-break: break-word; }
+#devtool-v2-root .dt-pack-lastgood { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 7px 9px; background: var(--dt-surface2); display: flex; flex-direction: column; gap: 2px; }
+#devtool-v2-root .dt-pack-lastgood-title { font-size: 11.5px; font-weight: 700; color: var(--dt-muted); margin-bottom: 2px; }
+#devtool-v2-root .dt-pack-drop {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-height: 92px; padding: 12px 10px; text-align: center; cursor: pointer;
+  border: 1.5px dashed var(--dt-border-strong); border-radius: var(--dt-radius);
+  background: var(--dt-surface2); touch-action: manipulation;
+}
+#devtool-v2-root .dt-pack-drop:active, #devtool-v2-root .dt-pack-drop.is-drag { border-color: var(--dt-accent); background: var(--dt-accent-soft); }
+#devtool-v2-root .dt-pack-drop-title { font-size: 13px; font-weight: 700; }
+#devtool-v2-root .dt-pack-drop-sub { font-size: 11px; line-height: 1.55; }
+#devtool-v2-root .dt-pack-inststatus { min-height: 4px; margin-top: 5px; font-size: 12px; line-height: 1.55; }
+#devtool-v2-root .dt-pack-okmsg { color: var(--dt-ok); font-weight: 600; word-break: break-word; }
+#devtool-v2-root .dt-pack-errmsg { color: var(--dt-danger); font-weight: 600; word-break: break-word; }
+#devtool-v2-root .dt-pack-warnmsg { color: var(--dt-warn); font-size: 11px; }
+#devtool-v2-root .dt-pack-modtitle { font-size: 12px; font-weight: 700; color: var(--dt-muted); margin-top: 2px; }
+#devtool-v2-root .dt-pack-modlist { display: flex; flex-direction: column; gap: 6px; }
+#devtool-v2-root .dt-pack-mod { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 8px 9px; background: var(--dt-surface); display: flex; flex-direction: column; gap: 4px; }
+#devtool-v2-root .dt-pack-mod.is-big { border-color: rgba(241, 196, 91, .5); }
+#devtool-v2-root .dt-pack-mod-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; }
+#devtool-v2-root .dt-pack-mod-name { font-weight: 700; font-size: 13px; word-break: break-word; }
+#devtool-v2-root .dt-pack-mod-ver { font: 600 11px/1 var(--dt-mono); color: var(--dt-accent); }
+#devtool-v2-root .dt-pack-mod-id { font: 10.5px/1.4 var(--dt-mono); color: var(--dt-faint); word-break: break-all; flex: 1 1 100%; }
+#devtool-v2-root .dt-pack-mod-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 10.5px; }
+#devtool-v2-root .dt-pack-mod-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 1px; }
+#devtool-v2-root .dt-pack-mod-actions .dt-btn { min-height: 36px; }
+#devtool-v2-root .dt-pack-mod-sel { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dt-muted); min-height: 34px; margin-right: auto; }
+#devtool-v2-root .dt-pack-mod-sel input { width: 17px; height: 17px; accent-color: var(--dt-accent); }
+#devtool-v2-root .dt-pack-mod-sel.is-disabled { opacity: .5; }
+
+/* ================================================================== *
+ * 4. 数据诊断
+ * ================================================================== */
+#devtool-v2-root .dt-data { min-height: 0; }
+#devtool-v2-root .dt-data-top { justify-content: space-between; align-items: flex-start; gap: 8px; }
+#devtool-v2-root .dt-data-toptext { flex: 1; min-width: 0; }
+#devtool-v2-root .dt-data-title { font-weight: 700; font-size: 14px; }
+#devtool-v2-root .dt-data-sub { font-size: 11px; line-height: 1.55; margin-top: 2px; }
+#devtool-v2-root .dt-data-status { font-size: 11px; }
+#devtool-v2-root .dt-data-dlhint { font-size: 10.5px; line-height: 1.5; }
+#devtool-v2-root .dt-data-dlhint.is-used { color: var(--dt-warn); }
+#devtool-v2-root .dt-data-body { display: flex; flex-direction: column; gap: 8px; }
+#devtool-v2-root .dt-data-sec { border: 1px solid var(--dt-border); border-radius: var(--dt-radius); padding: 9px 10px; background: var(--dt-surface); }
+#devtool-v2-root .dt-data-h3 { margin: 0 0 3px; font-size: 13px; font-weight: 700; }
+#devtool-v2-root .dt-data-sub { font-size: 11px; line-height: 1.55; }
+#devtool-v2-root .dt-data-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; margin-top: 7px; }
+#devtool-v2-root .dt-data-tile { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 7px 6px; background: var(--dt-surface2); text-align: center; min-height: 74px; display: flex; flex-direction: column; justify-content: center; gap: 1px; }
+#devtool-v2-root .dt-data-tile-v { font: 700 17px/1.2 var(--dt-mono); color: var(--dt-text); }
+#devtool-v2-root .dt-data-tile-l { font-size: 10.5px; color: var(--dt-muted); line-height: 1.35; }
+#devtool-v2-root .dt-data-tile-s { font-size: 9.5px; line-height: 1.35; }
+#devtool-v2-root .dt-data-errbox { border: 1px solid rgba(241, 196, 91, .45); background: rgba(241, 196, 91, .08); color: var(--dt-warn); border-radius: var(--dt-radius-sm); padding: 7px 9px; font-size: 11px; line-height: 1.5; }
+#devtool-v2-root .dt-data-spaces { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+#devtool-v2-root .dt-data-space { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 7px 8px; background: var(--dt-surface2); }
+#devtool-v2-root .dt-data-space-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#devtool-v2-root .dt-data-space-name { font-weight: 700; font-size: 13px; word-break: break-word; }
+#devtool-v2-root .dt-data-space-id { font: 10.5px/1.4 var(--dt-mono); word-break: break-all; }
+#devtool-v2-root .dt-data-space-meta { font-size: 11px; line-height: 1.55; margin-top: 2px; }
+#devtool-v2-root .dt-data-space-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+#devtool-v2-root .dt-data-space-actions .dt-btn { min-height: 36px; }
+#devtool-v2-root .dt-data-io { margin-top: 7px; gap: 5px; }
+#devtool-v2-root .dt-data-io .dt-btn { min-height: 38px; }
+#devtool-v2-root .dt-data-ionote { flex: 1 1 100%; font-size: 10.5px; line-height: 1.5; }
+#devtool-v2-root .dt-data-list { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+#devtool-v2-root .dt-data-row { display: flex; flex-direction: column; gap: 1px; padding: 5px 6px; border-radius: 7px; background: var(--dt-surface2); font-size: 11.5px; line-height: 1.45; }
+#devtool-v2-root .dt-data-row-main { color: var(--dt-text); word-break: break-word; }
+#devtool-v2-root .dt-data-row-meta { font: 10.5px/1.45 var(--dt-mono); word-break: break-word; }
+#devtool-v2-root .dt-data-lskey .dt-data-row-main { font-family: var(--dt-mono); font-size: 11px; }
+#devtool-v2-root .dt-data-audit.is-bad { border-left: 2px solid var(--dt-danger); }
+#devtool-v2-root .dt-data-note { font-size: 10.5px; line-height: 1.55; margin-top: 6px; }
+
+/* ================================================================== *
+ * 5. 设置
+ * ================================================================== */
+#devtool-v2-root .dt-set { min-height: 0; }
+#devtool-v2-root .dt-set-sec { display: flex; flex-direction: column; gap: 5px; }
+#devtool-v2-root .dt-set-h3 { margin: 0; font-size: 13px; font-weight: 700; }
+#devtool-v2-root .dt-set-row { gap: 6px; }
+#devtool-v2-root .dt-set-row .dt-chip { min-height: 38px; padding: 0 12px; font-size: 12.5px; }
+#devtool-v2-root .dt-set-inline { font-size: 11px; }
+#devtool-v2-root .dt-set-hint { font-size: 11px; line-height: 1.6; }
+#devtool-v2-root .dt-set-list { display: flex; flex-direction: column; gap: 2px; }
+#devtool-v2-root .dt-set-linerow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; font-size: 12px; line-height: 1.5; border-bottom: 1px dashed rgba(140, 160, 220, .12); }
+#devtool-v2-root .dt-set-linerow:last-child { border-bottom: 0; }
+#devtool-v2-root .dt-set-linek { font: 600 11.5px/1.5 var(--dt-mono); flex: 0 0 auto; min-width: 92px; }
+#devtool-v2-root .dt-set-linev { flex: 1; min-width: 0; word-break: break-word; font-size: 11.5px; }
+#devtool-v2-root .dt-set-linev.is-ok { color: var(--dt-ok); }
+#devtool-v2-root .dt-set-linev.is-warn { color: var(--dt-warn); }
+#devtool-v2-root .dt-set-linev.is-danger { color: var(--dt-danger); }
+#devtool-v2-root .dt-cap-group { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+#devtool-v2-root .dt-cap-grouptitle { font-size: 10.5px; font-weight: 700; color: var(--dt-muted); letter-spacing: .02em; }
+#devtool-v2-root .dt-cap-msg { font-size: 11.5px; line-height: 1.55; word-break: break-word; }
+#devtool-v2-root .dt-cap-msg.is-ok { color: var(--dt-ok); }
+#devtool-v2-root .dt-cap-msg.is-warn { color: var(--dt-warn); }
+#devtool-v2-root .dt-set-prov { max-width: 100%; min-height: 40px; opacity: .75; }
+#devtool-v2-root .dt-set-adv { border-color: rgba(255, 107, 122, .35); }
+#devtool-v2-root .dt-set-warn { font-size: 11px; line-height: 1.6; margin-bottom: 2px; }
+#devtool-v2-root .dt-set-advchk { display: flex; align-items: center; gap: 6px; min-height: 40px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+#devtool-v2-root .dt-set-advchk input { width: 18px; height: 18px; accent-color: var(--dt-accent); }
+#devtool-v2-root .dt-set-advbody { display: flex; flex-direction: column; gap: 5px; }
+#devtool-v2-root .dt-set-advcode { min-height: 120px; resize: vertical; white-space: pre; font-size: 12px; }
+#devtool-v2-root .dt-set-advbody .dt-btn { min-height: 42px; align-self: flex-start; }
+#devtool-v2-root .dt-set-advout { display: flex; flex-direction: column; gap: 4px; }
+#devtool-v2-root .dt-set-adv-status { font-size: 12px; line-height: 1.55; word-break: break-word; }
+#devtool-v2-root .dt-set-adv-status.is-ok { color: var(--dt-ok); }
+#devtool-v2-root .dt-set-adv-status.is-err { color: var(--dt-danger); }
+#devtool-v2-root .dt-set-adv-pre { margin: 0; max-height: 180px; overflow: auto; background: var(--dt-bg); border: 1px solid var(--dt-border); border-radius: 8px; padding: 7px 8px; font: 11px/1.5 var(--dt-mono); white-space: pre-wrap; word-break: break-word; color: var(--dt-text); }
+#devtool-v2-root .dt-set-wakestate { font-size: 12px; font-weight: 600; color: var(--dt-muted); }
+#devtool-v2-root .dt-set-wakebox { font-size: 11.5px; line-height: 1.6; }
+#devtool-v2-root .dt-set-aboutbox { display: flex; flex-direction: column; gap: 2px; }
+#devtool-v2-root .dt-set-kvrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 11.5px; padding: 2px 0; }
+#devtool-v2-root .dt-set-k { color: var(--dt-muted); min-width: 92px; font-size: 11px; flex: none; }
+#devtool-v2-root .dt-set-v { flex: 1; min-width: 0; font: 11px/1.5 var(--dt-mono); word-break: break-all; }
+
+/* ================================================================== *
+ * 6. Agent 接入壳
+ * ================================================================== */
+#devtool-v2-root .dt-agent { min-height: 0; }
+#devtool-v2-root .dt-agent-h3 { margin: 0 0 4px; font-size: 13px; font-weight: 700; }
+#devtool-v2-root .dt-agent-desc { font-size: 11.5px; line-height: 1.6; }
+#devtool-v2-root .dt-agent-actions { margin-top: 7px; gap: 5px; }
+#devtool-v2-root .dt-agent-actions .dt-btn { min-height: 38px; }
+#devtool-v2-root .dt-agent-state { display: flex; flex-direction: column; gap: 2px; margin-top: 7px; border-top: 1px dashed var(--dt-border); padding-top: 6px; }
+#devtool-v2-root .dt-agent-kvrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 11.5px; padding: 2px 0; }
+#devtool-v2-root .dt-agent-k { color: var(--dt-muted); min-width: 128px; font-size: 11px; flex: none; }
+#devtool-v2-root .dt-agent-v { flex: 1; min-width: 0; font: 11px/1.5 var(--dt-mono); word-break: break-word; }
+#devtool-v2-root .dt-agent-v.is-ok { color: var(--dt-ok); }
+#devtool-v2-root .dt-agent-v.is-warn { color: var(--dt-warn); }
+#devtool-v2-root .dt-agent-session .dt-empty { padding: 14px 8px; }
+#devtool-v2-root .dt-agent-note { font-size: 11px; line-height: 1.6; margin-top: 4px; }
+#devtool-v2-root .dt-agent-rules { display: flex; flex-direction: column; gap: 4px; }
+#devtool-v2-root .dt-agent-ruleitem { font-size: 11.5px; line-height: 1.6; color: var(--dt-muted); word-break: break-word; }
+#devtool-v2-root .dt-agent-tools { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+#devtool-v2-root .dt-agent-group { display: flex; flex-direction: column; gap: 4px; }
+#devtool-v2-root .dt-agent-group-title { font: 700 11px/1.4 var(--dt-mono); color: var(--dt-accent); text-transform: uppercase; letter-spacing: .3px; }
+#devtool-v2-root .dt-agent-tool { border: 1px solid var(--dt-border); border-radius: var(--dt-radius-sm); padding: 6px 8px; background: var(--dt-surface2); display: flex; flex-direction: column; gap: 2px; }
+#devtool-v2-root .dt-agent-tool-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#devtool-v2-root .dt-agent-tool-id { font: 600 11.5px/1.4 var(--dt-mono); color: var(--dt-text); word-break: break-all; flex: 1; min-width: 0; }
+#devtool-v2-root .dt-agent-tool-title { font-size: 11.5px; font-weight: 600; }
+#devtool-v2-root .dt-agent-tool-desc { font-size: 10.5px; line-height: 1.5; word-break: break-word; }
+#devtool-v2-root .dt-agent-hint { font-size: 10.5px; line-height: 1.6; padding-bottom: 4px; }
+
+/* ================================================================== *
+ * 7. 小屏细节 & 降级
+ * ================================================================== */
+@media (max-width: 420px) {
+  #devtool-v2-root .dt-ws-treebar .dt-btn,
+  #devtool-v2-root .dt-pack-actions .dt-btn { font-size: 12px; }
+  #devtool-v2-root .dt-data-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #devtool-v2-root .dt-ws-iframe { min-height: 240px; }
+  #devtool-v2-root .dt-ws-stage { min-height: 240px; }
+  #devtool-v2-root .dt-set-linerow { gap: 2px 6px; padding: 4px 0; }
+  #devtool-v2-root .dt-set-linek { min-width: 78px; font-size: 11px; }
+  #devtool-v2-root .dt-set-wakestate { font-size: 11px; line-height: 1.5; }
+  #devtool-v2-root .dt-cap-group { gap: 2px; padding: 4px 0; }
+  #devtool-v2-root .dt-cap-msg { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #devtool-v2-root .dt-ui-sheet-item,
+  #devtool-v2-root .dt-btn { transition: none !important; }
+}

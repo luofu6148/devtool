@@ -1,0 +1,40 @@
+{
+  "schema": "devtool-agent/1",
+  "name": "devtool-agent",
+  "version": "2.6.3",
+  "requires": {
+    "devtool": ">=0.3.21"
+  },
+  "order": [
+    "util.js",
+    "instructions.js",
+    "session-store.js",
+    "providers/openai.js",
+    "prompt.js",
+    "context/token-meter.js",
+    "context/compactor.js",
+    "jobs.js",
+    "subagents.js",
+    "tools/registry.js",
+    "tools/catalog.js",
+    "tools/top-level.js",
+    "tools/native/web.js",
+    "tools/native/sandbox.js",
+    "tools/native/tasks.js",
+    "tools/native/workspace-image.js",
+    "tools/native/screenshot.js",
+    "tools/native/jobs.js",
+    "tools/native/subagents.js",
+    "tools/native/team.js",
+    "tools/native/index.js",
+    "loop.js",
+    "service.js",
+    "settings-store.js",
+    "host.js",
+    "ui/styles.js",
+    "ui/helpers.js",
+    "ui/dom.js",
+    "ui/index.js",
+    "boot.js"
+  ]
+}

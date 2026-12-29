@@ -1,0 +1,11 @@
+{
+  "name": "devtool-agent",
+  "version": "2.6.3",
+  "license": "MIT",
+  "private": true,
+  "description": "devtool Agent：薄 agent 运行时 + 厚 devtool 工具层（浏览器内）",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "node build.mjs"
+  }
+}

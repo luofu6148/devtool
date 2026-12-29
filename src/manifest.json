@@ -1,0 +1,37 @@
+{
+  "name": "devtool",
+  "version": "0.3.21",
+  "appOrder": [
+    "app/core/util.js",
+    "app/core/render-target.js",
+    "app/core/db.js",
+    "app/core/workspace.js",
+    "app/core/logs.js",
+    "app/core/policy.js",
+    "app/core/jobs.js",
+    "app/core/approval.js",
+    "app/core/interaction.js",
+    "app/core/tools.js",
+    "app/core/packager.js",
+    "app/ui/shell.js",
+    "app/ui/zip.js",
+    "app/ui/workspace.js",
+    "app/ui/screenshot.js",
+    "app/ui/commands.js",
+    "app/ui/pack.js",
+    "app/ui/data.js",
+    "app/ui/settings.js",
+    "app/ui/agent-loader.js",
+    "app/ui/testrunner.js",
+    "app/app.js"
+  ],
+  "boot": {
+    "shell": "boot/shell.html",
+    "launcher": "boot/launcher.js",
+    "topBoot": "boot/top-boot.js"
+  },
+  "css": [
+    "assets/styles.css",
+    "assets/ui.css"
+  ]
+}

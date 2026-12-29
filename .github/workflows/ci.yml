@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run devtool tests
+        run: node --test tests/*.test.mjs
+
+      - name: Run Agent tests
+        working-directory: agent
+        run: node --test tests/*.test.mjs
+
+      - name: Build devtool HTML
+        run: node build.mjs
+
+      - name: Build Agent JSON
+        run: node agent/build.mjs
+
+      - name: Verify size, buildId, sourceHash and package hashes
+        run: node scripts/verify-build.mjs
+
+      - name: Write SHA-256 checksums
+        run: sha256sum dist/devtool.html agent/dist/devtool-agent.json | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devtool-build
+          path: |
+            dist/devtool.html
+            agent/dist/devtool-agent.json
+            SHA256SUMS
+          if-no-files-found: error

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<!--
+  devtool 本机能力面板浏览器 smoke（非 node --test）。
+  用法（项目根目录）：
+    python3 -m http.server 8899 --bind 127.0.0.1 &
+    chromium --headless=new --no-sandbox --disable-gpu --window-size=390,844 \
+      --user-data-dir=/tmp/chrome-caps-smoke --virtual-time-budget=15000 \
+      --dump-dom http://127.0.0.1:8899/tests/capabilities-smoke.html
+  结果在 #results JSON 与 <title>（smoke:caps 通过数/总数）。
+  真实探测由 tests/capabilities.test.mjs 覆盖；这里用假 DT.Capabilities 验证面板文案/按钮/容错。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>capabilities-smoke</title>
+<link rel="stylesheet" href="../src/assets/styles.css">
+<link rel="stylesheet" href="../src/assets/ui.css">
+<style>
+  body { margin: 0; background: #0b1020; }
+  #devtool-v2-root { position: static; pointer-events: auto; }
+  #devtool-v2-root.dt-root { position: static; inset: auto; }
+  #panel { max-width: 430px; margin: 0 auto; padding: 10px; }
+</style>
+</head>
+<body>
+<pre id="results" style="white-space:pre-wrap;word-break:break-word;padding:12px;color:#9aa7c7"></pre>
+<div id="devtool-v2-root" class="dt-root" data-theme="dark">
+  <div id="panel" class="dt-set dt-stack"></div>
+</div>
+<script>
+var checks = [];
+var errors = [];
+var toasts = [];
+var capturedPanel = null;
+var panelDef = null;
+function check(name, ok, detail) {
+  checks.push({ name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail).slice(0, 400) });
+  if (!ok) errors.push(name + ': ' + (detail === undefined ? '' : String(detail).slice(0, 800)));
+}
+function h(tag, cls, text) {
+  var el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+function fmtSize(n) {
+  n = Number(n);
+  if (!isFinite(n) || n < 0) return '0 B';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return Math.round(n) + ' B';
+}
+var DT = {
+  app: { version: 'caps-test', buildId: 'test', sourceHash: 'test' },
+  appState: { settings: {} },
+  Pack: {},
+  uiShared: {
+    h: h,
+    toast: function (text, kind) { toasts.push([text, kind]); },
+    confirm: async function () { return true; },
+    errMsg: function (e) { return (e && e.message) ? e.message : String(e); },
+    fmtSize: fmtSize,
+    byteLen: function () { return 0; },
+    getSettings: async function () { return {}; },
+    saveSettings: async function (patch) { return patch || {}; }
+  },
+  UI: {
+    registerPanel: function (def) { panelDef = def; }
+  }
+};
+</script>
+<script src="../src/app/ui/settings.js"></script>
+<script>
+(async function () {
+  'use strict';
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitFor(fn, timeoutMs, label) {
+    var started = Date.now();
+    for (;;) {
+      var v = false;
+      try { v = await fn(); } catch (_e) { v = false; }
+      if (v) return v;
+      if (Date.now() - started > (timeoutMs || 2500)) throw new Error('timeout waiting: ' + (label || 'condition'));
+      await sleep(15);
+    }
+  }
+  function q(sel) { return document.querySelector(sel); }
+  function qa(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function capCard() {
+    var cards = qa('#panel .dt-set-sec');
+    for (var i = 0; i < cards.length; i++) {
+      var h3 = cards[i].querySelector('h3');
+      if (h3 && h3.textContent === '本机能力') return cards[i];
+    }
+    return null;
+  }
+  function rowVal(label) {
+    var card = capCard();
+    if (!card) return '';
+    var rows = card.querySelectorAll('.dt-set-linerow');
+    for (var i = 0; i < rows.length; i++) {
+      var k = rows[i].querySelector('.dt-set-linek');
+      var v = rows[i].querySelector('.dt-set-linev');
+      if (k && k.textContent === label) return v ? v.textContent : '';
+    }
+    return '';
+  }
+  function btnByText(text) {
+    var card = capCard();
+    if (!card) return null;
+    var btns = card.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].textContent === text) return btns[i];
+    }
+    return null;
+  }
+  function stateInfo(o) {
+    o = o || {};
+    var storageSupported = o.storageSupported !== false;
+    var persistedSupported = storageSupported && o.persistedSupported !== false;
+    var persistSupported = storageSupported && o.persistApi !== false;
+    var estimate = o.estimate || (storageSupported
+      ? { supported: true, usage: 1048576, quota: 104857600, ratio: 0.01, approximate: true, reason: '' }
+      : { supported: false, usage: null, quota: null, ratio: null, approximate: true, reason: '当前浏览器不支持 Storage API（navigator.storage 缺失）' });
+    return {
+      at: '2026-12-27T10:00:00.000Z',
+      secureContext: o.secure !== false,
+      htmlScreenshot: {
+        supported: o.shot !== false,
+        reason: o.shot === false ? '需要 Chrome/Chromium 157+ 的 HTML-In-Canvas API（drawElementImage、requestPaint）' : '',
+        required: 'Chrome 157+',
+        api: null
+      },
+      indexedDB: {
+        supported: o.indexedDB !== false,
+        reason: o.indexedDB === false ? '当前浏览器没有可用 IndexedDB' : ''
+      },
+      storage: {
+        supported: storageSupported,
+        persisted: {
+          supported: persistedSupported,
+          granted: o.persisted === true ? true : (o.persisted === false ? false : null),
+          reason: o.persistedReason || (persistedSupported ? '' : '当前浏览器不支持 Storage API（navigator.storage 缺失）')
+        },
+        persist: {
+          supported: persistSupported,
+          reason: o.persistReason || (persistSupported ? '' : '当前浏览器不支持 Storage API（navigator.storage 缺失）')
+        },
+        estimate: estimate
+      },
+      downloads: {
+        anchorDownload: o.anchorDownload !== false,
+        showSaveFilePicker: o.showSaveFilePicker === true
+      },
+      broadcastChannel: o.broadcastChannel !== false,
+      webLocks: o.webLocks !== false
+    };
+  }
+
+  try {
+    var realCaps = DT.Capabilities;
+    check('DT.Capabilities probe service registered', !!realCaps && typeof realCaps.probe === 'function' && typeof realCaps.requestPersist === 'function' &&
+      typeof realCaps.get === 'function', realCaps && Object.keys(realCaps));
+    check('settings panel registered', !!panelDef && panelDef.id === 'settings');
+
+    var state = { calls: [], info: stateInfo({ persisted: false }), persistCalls: 0, persistResult: null, onPersist: null };
+    DT.Capabilities = {
+      probe: async function (opts) {
+        state.calls.push(opts || null);
+        return state.info;
+      },
+      requestPersist: async function () {
+        state.persistCalls++;
+        if (typeof state.onPersist === 'function') state.onPersist();
+        return state.persistResult;
+      }
+    };
+
+    panelDef.render(q('#panel'));
+    await waitFor(function () { return !!capCard() && rowVal('HTML 截图') !== ''; }, 2500, 'capability panel render');
+    check('capability panel is a normal settings section', !!capCard() && q('#panel').textContent.indexOf('本机能力') >= 0);
+    check('probe is read-only on open and never calls persist()', state.persistCalls === 0 && state.calls.length >= 1 && state.calls[0] === null,
+      'calls=' + JSON.stringify(state.calls) + ' persists=' + state.persistCalls);
+    check('panel states read-only and no auto persist', capCard().querySelector('.dt-set-wakestate').textContent.indexOf('只读探测') >= 0 &&
+      capCard().textContent.indexOf('不会自动申请持久化') >= 0, capCard().querySelector('.dt-set-wakestate').textContent);
+
+    var refreshBtn = btnByText('刷新');
+    check('refresh and persist buttons exist', !!refreshBtn && !!btnByText('申请持久化'));
+    refreshBtn.click();
+    await waitFor(function () {
+      return rowVal('HTML 截图').indexOf('可用') === 0 && rowVal('持久化状态').indexOf('未授权') === 0;
+    }, 2000, 'supported info');
+    check('supported panel shows screenshot API available', rowVal('HTML 截图') === '可用（drawElementImage / requestPaint）', rowVal('HTML 截图'));
+    check('capability status stays concise; probe time moved to tooltip',
+      capCard().querySelector('.dt-set-wakestate').textContent === '只读探测 · 不会自动申请持久化' &&
+      capCard().querySelector('.dt-set-wakestate').getAttribute('title').indexOf('最近探测') >= 0,
+      capCard().querySelector('.dt-set-wakestate').textContent + ' | ' + capCard().querySelector('.dt-set-wakestate').getAttribute('title'));
+    check('supported panel shows IndexedDB, secure context and download', rowVal('IndexedDB') === '可用' &&
+      rowVal('安全上下文').indexOf('安全上下文') >= 0 && rowVal('文件下载') === '可用（a[download]）' &&
+      rowVal('BroadcastChannel') === '可用' && rowVal('Web Locks') === '可用',
+      [rowVal('IndexedDB'), rowVal('安全上下文'), rowVal('文件下载'), rowVal('BroadcastChannel'), rowVal('Web Locks')].join(' | '));
+    check('persisted false is explicit', rowVal('持久化状态').indexOf('未授权') === 0, rowVal('持久化状态'));
+    check('estimate shows approximate usage/quota', rowVal('存储用量').indexOf('已用 1.0 MB') >= 0 &&
+      rowVal('存储用量').indexOf('配额约 100.0 MB') >= 0 && rowVal('存储用量').indexOf('约 1.0%') >= 0 &&
+      rowVal('存储用量').indexOf('近似') >= 0, rowVal('存储用量'));
+    check('probe reuse: refresh passes force flag', JSON.stringify(state.calls[state.calls.length - 1]) === '{"force":true}', JSON.stringify(state.calls));
+    check('model image capability is separate from browser screenshot', capCard().textContent.indexOf('模型能否看图') >= 0 &&
+      capCard().textContent.indexOf('浏览器能截图不代表模型能看图') >= 0, capCard().textContent.slice(-160));
+
+    var card = capCard();
+    var cardRect = card.getBoundingClientRect();
+    check('layout: capability card fits narrow viewport', cardRect.left >= -0.5 && cardRect.right <= window.innerWidth + 0.5 && card.scrollWidth <= card.clientWidth + 2,
+      JSON.stringify({ left: cardRect.left, right: cardRect.right, vw: window.innerWidth, sw: card.scrollWidth, cw: card.clientWidth }));
+    check('layout: capability rows stay inside card', qa('#panel .dt-set-linerow').every(function (row) {
+      return row.getBoundingClientRect().right <= cardRect.right + 0.5;
+    }));
+    check('layout: page has no horizontal overflow', document.documentElement.scrollWidth <= window.innerWidth + 1,
+      document.documentElement.scrollWidth + ' vw=' + window.innerWidth);
+
+    // 不支持：截图 API、IndexedDB、storage 全部缺失；不能崩，且显示原因/禁用按钮
+    state.info = stateInfo({
+      shot: false, indexedDB: false, storageSupported: false, secure: false,
+      anchorDownload: false, broadcastChannel: false, webLocks: false
+    });
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('HTML 截图').indexOf('不可用：') === 0; }, 2000, 'unsupported info');
+    check('unsupported panel shows screenshot reason', rowVal('HTML 截图').indexOf('不可用：需要 Chrome/Chromium 157+') === 0, rowVal('HTML 截图'));
+    check('unsupported panel shows IndexedDB reason', rowVal('IndexedDB') === '不可用：当前浏览器没有可用 IndexedDB', rowVal('IndexedDB'));
+    check('missing storage shows unsupported rows', rowVal('持久化状态').indexOf('不支持：') === 0 &&
+      rowVal('申请持久化').indexOf('不支持：') === 0 && rowVal('存储用量').indexOf('不可用：') === 0,
+      [rowVal('持久化状态'), rowVal('申请持久化'), rowVal('存储用量')].join(' | '));
+    check('unsupported persist button is disabled', btnByText('申请持久化').disabled === true);
+    check('unsupported download/browser capabilities render', rowVal('文件下载') === '不支持 a[download]' &&
+      rowVal('BroadcastChannel') === '不支持' && rowVal('Web Locks') === '不支持', rowVal('文件下载'));
+
+    // persisted true / false 切换
+    state.info = stateInfo({ persisted: true });
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('持久化状态').indexOf('已授权') === 0; }, 2000, 'persisted true');
+    check('persisted true shows granted with caveat', rowVal('持久化状态') === '已授权（仍不保证永不清理）', rowVal('持久化状态'));
+    state.info = stateInfo({ persisted: false });
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('持久化状态').indexOf('未授权') === 0; }, 2000, 'persisted false again');
+    check('persisted false shows not granted', rowVal('持久化状态') === '未授权（浏览器可在存储紧张时清理）', rowVal('持久化状态'));
+
+    // estimate 缺失/部分缺失
+    state.info = stateInfo({ persisted: false, estimate: { supported: false, usage: null, quota: null, ratio: null, approximate: true, reason: '浏览器不支持 navigator.storage.estimate()' } });
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('存储用量').indexOf('不可用：') === 0; }, 2000, 'estimate missing');
+    check('missing estimate shows reason instead of fake numbers', rowVal('存储用量').indexOf('浏览器不支持 navigator.storage.estimate()') >= 0, rowVal('存储用量'));
+    state.info = stateInfo({ persisted: false, estimate: { supported: true, usage: 2048, quota: null, ratio: null, approximate: true, reason: 'estimate() 未返回 quota' } });
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('存储用量').indexOf('配额未知') >= 0; }, 2000, 'estimate partial');
+    check('partial estimate shows known usage and unknown quota', rowVal('存储用量').indexOf('已用 2.0 KB') >= 0 &&
+      rowVal('存储用量').indexOf('配额未知') >= 0 && rowVal('存储用量').indexOf('estimate() 未返回 quota') >= 0, rowVal('存储用量'));
+
+    // 申请持久化按钮：用户手势 → persist() → 刷新 persisted()
+    state.info = stateInfo({ persisted: false });
+    state.persistCalls = 0;
+    state.persistResult = { ok: true, supported: true, granted: true, reason: '' };
+    state.onPersist = function () { state.info = stateInfo({ persisted: true }); };
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('持久化状态').indexOf('未授权') === 0 && btnByText('申请持久化').disabled === false; }, 2000, 'before persist click');
+    btnByText('申请持久化').click();
+    await waitFor(function () {
+      return state.persistCalls === 1 && rowVal('持久化状态').indexOf('已授权') === 0;
+    }, 2500, 'persist grant flow');
+    check('persist button calls requestPersist once and refreshes persisted()', state.persistCalls === 1 && rowVal('持久化状态').indexOf('已授权') === 0,
+      'persistCalls=' + state.persistCalls + ' status=' + rowVal('持久化状态'));
+    check('persist success message warns not permanent', capCard().textContent.indexOf('已获得持久化授权') >= 0 &&
+      capCard().textContent.indexOf('即使授权也不保证永不清理') >= 0, capCard().textContent);
+    check('persist refresh re-probes with force', JSON.stringify(state.calls[state.calls.length - 1]) === '{"force":true}', JSON.stringify(state.calls.slice(-3)));
+
+    state.info = stateInfo({ persisted: false });
+    state.persistCalls = 0;
+    state.persistResult = { ok: true, supported: true, granted: false, reason: '浏览器未授予持久化（可能被拒绝或当前不满足条件）' };
+    state.onPersist = null;
+    btnByText('刷新').click();
+    await waitFor(function () { return rowVal('持久化状态').indexOf('未授权') === 0; }, 2000, 'before persist deny');
+    btnByText('申请持久化').click();
+    await waitFor(function () { return capCard().textContent.indexOf('未获得持久化授权') >= 0; }, 2500, 'persist deny flow');
+    check('denied persist shows reason and keeps unpersisted state', capCard().textContent.indexOf('未获得持久化授权') >= 0 &&
+      rowVal('持久化状态').indexOf('未授权') === 0, capCard().textContent.slice(-220));
+
+    state.info = stateInfo({ persistedSupported: false, persistApi: false, persistedReason: '浏览器不支持 navigator.storage.persisted()', persistReason: '浏览器不支持 navigator.storage.persist()' });
+    state.persistResult = { ok: false, supported: false, granted: null, reason: '浏览器不支持 navigator.storage.persist()' };
+    btnByText('刷新').click();
+    await waitFor(function () { return btnByText('申请持久化') && btnByText('申请持久化').disabled === true; }, 2000, 'unsupported persist api');
+    check('unsupported persist API disables button and shows reason', btnByText('申请持久化').disabled === true &&
+      rowVal('持久化状态').indexOf('不支持：') === 0 && rowVal('申请持久化').indexOf('不支持：') === 0,
+      [rowVal('持久化状态'), rowVal('申请持久化')].join(' | '));
+  } catch (e) {
+    errors.push('EXCEPTION: ' + (e && e.stack ? e.stack : String(e)));
+  }
+
+  var failed = checks.filter(function (c) { return !c.ok; });
+  var out = {
+    total: checks.length,
+    passed: checks.length - failed.length,
+    failed: failed.length,
+    errors: errors,
+    checks: checks
+  };
+  document.getElementById('results').textContent = JSON.stringify(out, null, 2);
+  document.title = 'smoke:caps:' + out.passed + '/' + out.total + (out.failed ? ' FAIL' : ' OK');
+})();
+</script>
+</body>
+</html>

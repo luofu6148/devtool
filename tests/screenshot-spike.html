@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>screenshot engine spike</title>
+<style>
+  body { margin: 0; padding: 12px; background: #111; color: #eee; font: 13px/1.5 system-ui, sans-serif; }
+  #out { white-space: pre-wrap; word-break: break-word; }
+  #gallery img { display: block; max-width: 260px; border: 1px solid #444; margin: 8px 0; }
+</style>
+</head>
+<body>
+<h1>screenshot engine spike（HTML-in-Canvas / 隐藏 sandbox iframe 自报）</h1>
+<p>用 devtool 源码直接加载；建议在 Chrome/Chromium 157+ 打开：<code>python3 -m http.server</code> 后在 <code>http://127.0.0.1:PORT/devtool/tests/screenshot-spike.html</code>。结果写入 window.__spike。</p>
+<pre id="out">running…</pre>
+<div id="gallery"></div>
+<script>window.DT = window.DT || {}; DT.ERR = { EINVAL:'EINVAL', EROOT:'EROOT', EIO:'EIO', ELIMIT:'ELIMIT', ETIMEOUT:'ETIMEOUT', EEXIST:'EEXIST', EUNSUPPORTED:'EUNSUPPORTED', ENOENT:'ENOENT', EABORT:'EABORT' };
+window.__probe = null; window.addEventListener('message', function (e) { if (e.data && e.data.__dtProbe) window.__probe = e.data; });
+window.__frames = []; try { new MutationObserver(function (muts) { muts.forEach(function (m) { m.addedNodes.forEach(function (n) { if (n && n.tagName === 'IFRAME') { window.__frames.push({ phase: 'add', sandbox: n.getAttribute('sandbox'), style: n.getAttribute('style'), aria: n.getAttribute('aria-hidden'), id: n.id }); } }); m.removedNodes.forEach(function (n) { if (n && n.tagName === 'IFRAME') window.__frames.push({ phase: 'remove', id: n.id }); }); }); }).observe(document.body, { childList: true }); } catch (e) {}
+</script>
+<script src="../src/app/ui/workspace.js"></script>
+<script src="../src/app/ui/screenshot.js"></script>
+<script>
+(async function () {
+  var results = [];
+  var gallery = document.getElementById('gallery');
+  function log(name, ok, detail) {
+    results.push({ name: name, ok: ok, detail: detail || '' });
+    document.getElementById('out').textContent = results.map(function (r) { return (r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.detail ? ' :: ' + r.detail : ''); }).join('\n');
+  }
+  function show(name, dataUrl) {
+    var img = document.createElement('img');
+    img.alt = name;
+    img.src = dataUrl;
+    gallery.appendChild(img);
+  }
+  async function pixels(dataUrl) {
+    var img = new Image();
+    await new Promise(function (res, rej) { img.onload = res; img.onerror = function () { rej(new Error('img load fail')); }; img.src = dataUrl; });
+    var c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return { data: ctx.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
+  }
+  function sample(px, x, y) {
+    var i = (Math.round(y) * px.w + Math.round(x)) * 4;
+    return [px.data[i], px.data[i + 1], px.data[i + 2], px.data[i + 3]];
+  }
+  function bbox(px, pred) {
+    var count = 0, minX = 1e9, minY = 1e9, maxX = -1, maxY = -1;
+    for (var y = 0; y < px.h; y++) {
+      for (var x = 0; x < px.w; x++) {
+        var i = (y * px.w + x) * 4;
+        if (pred(px.data[i], px.data[i + 1], px.data[i + 2], px.data[i + 3])) {
+          count++;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    return { count: count, minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  }
+  function near(r, g, b, tr, tg, tb, tol) {
+    tol = tol || 12;
+    return Math.abs(r - tr) <= tol && Math.abs(g - tg) <= tol && Math.abs(b - tb) <= tol;
+  }
+
+  var fullDoc = [
+    '<!DOCTYPE html>',
+    '<html lang="zh-CN"><head><meta charset="utf-8">',
+    '<style>',
+    'html{background:#0b1020}',
+    'body{margin:0;background:linear-gradient(135deg,#0b1020,#1e293b);color:#e8ecf8;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}',
+    '.card{width:320px;padding:20px;border-radius:16px;background:#141b31;border:1px solid #2a3658;box-shadow:0 10px 30px rgba(0,0,0,.4)}',
+    'h1{margin:0 0 8px;font-size:22px;color:#a5b4fc}',
+    '.pill{display:inline-block;padding:3px 9px;border-radius:999px;background:#34d399;color:#052e16;font-size:11px;font-weight:700}',
+    '.below{position:absolute;left:0;top:800px;width:390px;height:40px;background:#e11d48}',
+    '</style></head><body>',
+    '<div class="card"><span class="pill">完整文档</span><h1>HTML-in-Canvas 截图</h1><p>中文排版 · 渐变 · 圆角 · Flex 居中</p></div>',
+    '<div class="below"></div>',
+    '<script>document.body.setAttribute("data-js-ran","1"); console.log("user script ran");<\/script>',
+    '</body></html>'
+  ].join('\n');
+
+  function fragment() {
+    return '<style>.half{height:50vh;background:#e11d48;display:flex;align-items:center;justify-content:center;color:#fff;font-size:20px}body{margin:0;background:#2563eb;font-family:system-ui,sans-serif}.tail{height:40px;background:#22c55e}</style>' +
+      '<div class="half">50vh = 422px</div><div class="tail">tail</div>';
+  }
+
+  try {
+    var caps = DT.Screenshot.capabilities();
+    log('capabilities', caps.supported === true, JSON.stringify(caps.api));
+  } catch (e) { log('capabilities', false, String(e)); }
+
+  try {
+    var r = await DT.Screenshot.capture({ html: fullDoc, width:390, height:844, dpr:2 });
+    show('full-doc 390x844@2', r.dataUrl);
+    var px = await pixels(r.dataUrl);
+    var below = bbox(px, function (R,G,B,A) { return A === 255 && R > 180 && G < 80 && B < 100; });
+    var bgTop = sample(px, 10, 10);
+    var cardPx = sample(px, 390, 844);
+    log('full-doc dims/png', r.width === 780 && r.height === 1688 && r.mime === 'image/png', r.width + 'x' + r.height + ' bytes=' + r.bytes + ' attempts=' + r.attempts + ' elapsed=' + r.elapsedMs + 'ms');
+    log('full-doc body gradient bg', bgTop[3] === 255 && bgTop[0] < 80 && bgTop[2] < 100, 'bgTop=' + JSON.stringify(bgTop));
+    log('full-doc card centered', cardPx[3] === 255 && cardPx[0] < 60, 'center=' + JSON.stringify(cardPx));
+    log('full-doc below-fold red captured', below.count > 390 * 40 * 3 && below.minY >= 1590, 'red count=' + below.count + ' bbox=' + below.minX + ',' + below.minY + '-' + below.maxX + ',' + below.maxY);
+    log('full-doc no leftover iframe', document.querySelectorAll('iframe[data-dt-screenshot]').length === 0);
+    var fAdd = window.__frames.filter(function (f) { return f.phase === 'add'; }).slice(-1)[0];
+    var fRem = window.__frames.filter(function (f) { return f.phase === 'remove'; }).slice(-1)[0];
+    log('iframe sandbox/hidden/removed', !!fAdd && fAdd.sandbox === 'allow-scripts' && /opacity:\s*0/.test(fAdd.style) && /position:\s*fixed/.test(fAdd.style) && /left:\s*0/.test(fAdd.style) && /top:\s*0/.test(fAdd.style) && !!fRem, JSON.stringify(fAdd) + ' removed=' + (!!fRem));
+  } catch (e) { log('full-doc', false, String(e && e.message || e)); }
+
+  try {
+    var r2 = await DT.Screenshot.capture({ html: fragment(), width:390, height:844, dpr:1 });
+    show('fragment 50vh', r2.dataUrl);
+    var px2 = await pixels(r2.dataUrl);
+    var red = bbox(px2, function (R,G,B,A) { return A === 255 && near(R,G,B,225,29,72,20); });
+    var green = bbox(px2, function (R,G,B,A) { return A === 255 && near(R,G,B,34,197,94,20); });
+    var blue = bbox(px2, function (R,G,B,A) { return A === 255 && near(R,G,B,37,99,235,20); });
+    log('fragment 50vh = 422px (viewport units)', red.count > 1000 && Math.abs((red.maxY - red.minY + 1) - 422) <= 1 && green.minY >= 421 && green.maxY <= 461, 'red y=' + red.minY + '-' + red.maxY + ' green y=' + green.minY + '-' + green.maxY + ' blue y=' + blue.minY + '-' + blue.maxY);
+    log('fragment dims', r2.width === 390 && r2.height === 844, r2.width + 'x' + r2.height);
+  } catch (e) { log('fragment', false, String(e && e.message || e)); }
+
+  try {
+    var r3 = await DT.Screenshot.capture({
+      html: '<body style="margin:0;background:#fff">' +
+        '<img id="ext" src="https://example.invalid/net-probe.png" width="200" height="100">' +
+        '<div style="width:100px;height:100px;background:#22c55e"></div>' +
+        '<script>parent.postMessage({__dtProbe:1, origin: location.origin, canParent: (function(){try{return !!parent.document}catch(e){return e.name}})(), ls: (function(){try{return !!localStorage}catch(e){return e.name}})(), fetchTest: "pending"}, "*"); try { fetch("https://example.invalid/net-probe-fetch").catch(function(){}); } catch(e) {}<\/script>' +
+        '</body>',
+      width: 200, height: 200, dpr: 1
+    });
+    var px3 = await pixels(r3.dataUrl);
+    var white = sample(px3, 100, 50);
+    var green3 = sample(px3, 50, 150);
+    log('external image not painted', white[0] > 240 && white[1] > 240 && white[2] > 240 && green3[1] > 150, 'imgPx=' + JSON.stringify(white) + ' green=' + JSON.stringify(green3));
+    log('resources scan', r3.resources.external.indexOf('https://example.invalid/net-probe.png') >= 0, JSON.stringify(r3.resources));
+    await new Promise(function (r) { setTimeout(r, 300); });
+    log('sandbox opaque origin / no parent / no storage', !!window.__probe && window.__probe.origin === 'null' && window.__probe.canParent === 'SecurityError' && window.__probe.ls === 'SecurityError', JSON.stringify(window.__probe));
+  } catch (e) { log('security/external', false, String(e && e.message || e)); }
+
+  try {
+    /* body margin+padding 与背景映射 */
+    var rBox = await DT.Screenshot.capture({
+      html: '<!doctype html><html><head><style>body{margin:20px;padding:10px;background:#123456}.b{width:100px;height:20px;background:#ff0000}</style></head><body><div class="b"></div></body></html>',
+      width: 300, height: 200, dpr: 1
+    });
+    var pxB = await pixels(rBox.dataUrl);
+    var bPx = sample(pxB, 35, 35);
+    var bgPx = sample(pxB, 5, 5);
+    var outside = sample(pxB, 20, 35);
+    log('full-doc body margin+padding mapped', near(bPx[0],bPx[1],bPx[2],255,0,0,10) && near(bgPx[0],bgPx[1],bgPx[2],18,52,86,10), 'probe@35,35=' + JSON.stringify(bPx) + ' bg@5,5=' + JSON.stringify(bgPx) + ' at20,35=' + JSON.stringify(outside));
+  } catch (e) { log('body box mapping', false, String(e && e.message || e)); }
+
+  try {
+    var smallPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+    var readLog = [];
+    var fixtures = {
+      '/site/index.html': '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Path mode</h1><img src="./pic.png"><div id="x"></div><script src="./helper.js"><\/script><script src="./app.js"><\/script></body></html>',
+      '/site/style.css': 'body{margin:0;background:#0f172a;color:#f8fafc;font-family:system-ui}h1{color:#f472b6;margin:24px}#x{width:80px;height:60px;background:#ff0000;color:#fff;font-size:12px}',
+      '/site/pic.png': smallPng,
+      '/site/helper.js': 'window.__helper=function(v){return "H:"+v;};',
+      '/site/app.js': 'document.getElementById("x").textContent=window.__helper("both-js");document.getElementById("x").style.background=(window.__helper("ok")==="H:ok")?"#22c55e":"#000000";',
+      '/app/index.html': '<!doctype html><html><head><link rel="stylesheet" href="../secret.css"><link rel="stylesheet" href="./style.css"></head><body><h1>Root</h1><div id="x"></div><script src="./helper.js"><\/script><script src="./app.js"><\/script></body></html>',
+      '/app/style.css': 'body{margin:0;background:#0f172a}h1{color:#f472b6;margin:16px}#x{width:80px;height:60px;background:#ff0000;color:#fff;font-size:12px}',
+      '/app/helper.js': 'window.__helper=function(v){return "H:"+v;};',
+      '/app/app.js': 'document.getElementById("x").textContent=window.__helper("root");document.getElementById("x").style.background=(window.__helper("ok")==="H:ok")?"#22c55e":"#000000";',
+      '/secret.css': 'body{background:#ff0000}'
+    };
+    DT.workspace = {
+      read: async function (ws, p) {
+        readLog.push(p);
+        if (!fixtures[p]) { var e = new Error('not found: ' + p); e.code = 'ENOENT'; throw e; }
+        return { ws: ws, path: p, version: 1, encoding: p.endsWith('.png') ? 'dataurl' : 'utf8', mime: p.endsWith('.png') ? 'image/png' : 'text/plain', content: fixtures[p] };
+      }
+    };
+    var r4 = await DT.Screenshot.capture({ ws: 'default', path: '/site/index.html', width: 300, height: 300, dpr: 1 });
+    show('path mode', r4.dataUrl);
+    var px4 = await pixels(r4.dataUrl);
+    var green4 = bbox(px4, function (R,G,B,A) { return A === 255 && near(R,G,B,34,197,94,20); });
+    var pink4 = bbox(px4, function (R,G,B,A) { return A === 255 && R > 200 && G < 120 && B > 120; });
+    log('path mode capture', r4.source.kind === 'path' && r4.source.path === '/site/index.html', JSON.stringify(r4.source) + ' resources=' + JSON.stringify(r4.resources));
+    log('path mode CSS inlined (green #x)', green4.count > 80 * 60 * 0.5, 'green bbox=' + green4.minX + ',' + green4.minY + '-' + green4.maxX + ',' + green4.maxY);
+    log('path mode heading pink', pink4.count > 50, 'pink count=' + pink4.count);
+    log('path mode classic helper.js + app.js both executed',
+      green4.count > 80 * 60 * 0.5 && readLog.indexOf('/site/helper.js') >= 0 && readLog.indexOf('/site/app.js') >= 0 && readLog.indexOf('/site/helper.js') < readLog.indexOf('/site/app.js'),
+      'reads=' + JSON.stringify(readLog));
+
+    // 同一组双 classic JS + 子目录 rootPath 守卫：根外 secret.css 不读取，helper/app 都在根内执行
+    readLog.length = 0;
+    var r5 = await DT.Screenshot.capture({ ws: 'default', path: '/app/index.html', rootPath: '/app', width: 200, height: 150, dpr: 1 });
+    var px5 = await pixels(r5.dataUrl);
+    var green5 = bbox(px5, function (R,G,B,A) { return A === 255 && near(R,G,B,34,197,94,20); });
+    log('rootPath + double classic JS: exec in root, no outside CSS read',
+      green5.count > 80 * 60 * 0.5 && readLog.indexOf('/app/helper.js') >= 0 && readLog.indexOf('/app/app.js') >= 0 && readLog.indexOf('/secret.css') < 0 &&
+        r5.resources && r5.resources.relative.indexOf('../secret.css') >= 0,
+      'green=' + green5.count + ' reads=' + JSON.stringify(readLog) + ' relative=' + JSON.stringify(r5.resources && r5.resources.relative));
+  } catch (e) { log('path mode', false, String(e && e.message || e)); }
+
+  try {
+    var urls = [];
+    for (var i = 0; i < 3; i++) {
+      var rr = await DT.Screenshot.capture({ html: '<body style="margin:0;background:rgb(' + (10 + i * 20) + ',80,160)"><div style="width:50px;height:50px;background:#fff"></div></body>', width: 100, height: 100, dpr: 1 });
+      urls.push(rr.width + 'x' + rr.height + ':' + rr.bytes);
+    }
+    log('fresh iframe x3 sequential', urls.length === 3 && document.querySelectorAll('iframe[data-dt-screenshot]').length === 0, urls.join(','));
+  } catch (e) { log('fresh iframe x3', false, String(e && e.message || e)); }
+
+  try {
+    var cap = await DT.Screenshot.capture({ html: '<body style="margin:0;background:#f00"><div style="width:10px;height:10px;background:#00f"></div></body>', width: 100, height: 100, dpr: 1.5 });
+    log('dpr 1.5 dims', cap.width === 150 && cap.height === 150, cap.width + 'x' + cap.height + ' bytes=' + cap.bytes);
+  } catch (e) { log('dpr 1.5', false, String(e && e.message || e)); }
+
+  try {
+    var mc = document.createElement('canvas'); mc.width = 20; mc.height = 20;
+    var mx = mc.getContext('2d'); mx.fillStyle = '#ff00ff'; mx.fillRect(0, 0, 20, 20);
+    var dataImg = mc.toDataURL('image/png');
+    var rFix = await DT.Screenshot.capture({
+      html: '<!doctype html><html><head><style>body{margin:0;background:#000}.fx{position:fixed;left:0;bottom:0;width:200px;height:20px;background:#f59e0b}</style></head><body><img src="' + dataImg + '" style="display:block;width:20px;height:20px"><div class="fx"></div></body></html>',
+      width: 200, height: 200, dpr: 1
+    });
+    var pxF = await pixels(rFix.dataUrl);
+    var imgPx = sample(pxF, 5, 5), fxPx = sample(pxF, 5, 190);
+    log('full-doc data image + fixed bottom', near(imgPx[0],imgPx[1],imgPx[2],255,0,255,10) && near(fxPx[0],fxPx[1],fxPx[2],245,158,11,12), 'img=' + JSON.stringify(imgPx) + ' fixed=' + JSON.stringify(fxPx));
+  } catch (e) { log('data image + fixed', false, String(e && e.message || e)); }
+
+  try {
+    var to = '';
+    try {
+      await DT.Screenshot.capture({
+        html: '<body><div>x</div><script>window.requestAnimationFrame=function(){};<\/script></body>',
+        width: 100, height: 100, dpr: 1, timeoutMs: 1200
+      });
+    } catch (e) { to = (e.code || '') + ':' + (e.message || ''); }
+    await new Promise(function (r) { setTimeout(r, 100); });
+    log('timeout when bootstrap wiped (no ghost iframe)', /ETIMEOUT|EIO/.test(to) && document.querySelectorAll('iframe[data-dt-screenshot]').length === 0, to.slice(0, 120));
+  } catch (e) { log('timeout', false, String(e && e.message || e)); }
+
+  try {
+    var errs = [];
+    async function expectErr(fn, code) {
+      try { await fn(); errs.push('no-error:' + code); } catch (e) { if (e.code !== code) errs.push((e.code || '?') + '!=' + code); }
+    }
+    await expectErr(function () { return DT.Screenshot.capture({ html: 'x', path: '/a.html' }); }, 'EINVAL');
+    await expectErr(function () { return DT.Screenshot.capture({ html: '<div>x</div>', width: 5000 }); }, 'EINVAL');
+    await expectErr(function () { return DT.Screenshot.capture({ html: '<div>x</div>', width: 2000, height: 2000, dpr: 3 }); }, 'ELIMIT');
+    await expectErr(function () { return DT.Screenshot.capture({ html: '<div>x</div>', dpr: 0 }); }, 'EINVAL');
+    await expectErr(function () { return DT.Screenshot.capture({ path: '/site/app.css' }); }, 'EINVAL');
+    await expectErr(function () { return DT.Screenshot.capture({ html: '' }); }, 'EINVAL');
+    log('parameter validation', errs.length === 0, errs.join(',') || 'all rejected');
+  } catch (e) { log('parameter validation', false, String(e && e.message || e)); }
+
+  /* ================= 2.4.2：waitMs / atMs / 页面钩子 / 瞬态重试 ================= */
+  function isRed(c) { return c[0] > 200 && c[1] < 60 && c[2] < 60; }
+  function isGreen(c) { return c[1] > 200 && c[0] < 60 && c[2] < 60; }
+  function isBlue(c) { return c[2] > 200 && c[0] < 60 && c[1] < 60; }
+  function isMid(c) { return c[0] > 80 && c[0] < 180 && c[2] > 80 && c[2] < 180 && c[1] < 60; }
+  function animHtml(opts) {
+    opts = opts || {};
+    var dur = opts.dur || 1000;
+    var fill = opts.fill || 'both';
+    var base = opts.base || '#00ff00';
+    var delay = opts.delay || 0;
+    return '<!doctype html><html><head><style>html,body{margin:0}' +
+      '#a{width:100px;height:100px;background:' + base + ';animation:bg ' + dur + 'ms linear ' + (delay ? delay + 'ms ' : '') + fill + '}' +
+      '@keyframes bg{from{background:#ff0000}to{background:#0000ff}}' +
+      '</style></head><body><div id="a"></div></body></html>';
+  }
+
+  try {
+    var waitDoc = '<!doctype html><html><head><style>html,body{margin:0;height:100%}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>setTimeout(function(){document.getElementById("a").style.background="#00ff00";},1200);<\/script></body></html>';
+    var rd0 = await DT.Screenshot.capture({ html: waitDoc, width: 100, height: 100, dpr: 1 });
+    var rd1 = await DT.Screenshot.capture({ html: waitDoc, width: 100, height: 100, dpr: 1, waitMs: 1300 });
+    var c0 = sample(await pixels(rd0.dataUrl), 50, 50);
+    var c1 = sample(await pixels(rd1.dataUrl), 50, 50);
+    log('waitMs: default first frame vs delayed JS (1200ms timer)', isRed(c0) && isGreen(c1) && rd0.waitMs === 0 && rd1.waitMs === 1300 && rd0.animation === null, 'default=' + JSON.stringify(c0) + ' waitMs=' + JSON.stringify(c1));
+  } catch (e) { log('waitMs default/delayed', false, String(e && e.message || e)); }
+
+  try {
+    var textDoc = '<!doctype html><html><body style="margin:0;background:#000"><div id="t" style="padding:12px;font:700 22px system-ui,sans-serif;color:#000">INITIAL</div><script>setTimeout(function(){var t=document.getElementById("t");t.textContent="WAITED";t.style.color="#ffffff";},1200);<\/script></body></html>';
+    var rtd = await DT.Screenshot.capture({ html: textDoc, width: 260, height: 80, dpr: 1 });
+    var rtw = await DT.Screenshot.capture({ html: textDoc, width: 260, height: 80, dpr: 1, waitMs: 1300 });
+    var whiteDefault = bbox(await pixels(rtd.dataUrl), function (R, G, B, A) { return A === 255 && R > 200 && G > 200 && B > 200; });
+    var whiteWaited = bbox(await pixels(rtw.dataUrl), function (R, G, B, A) { return A === 255 && R > 200 && G > 200 && B > 200; });
+    log('waitMs: delayed text visible after wait (1200ms timer)', whiteDefault.count === 0 && whiteWaited.count > 50, 'whitePixels default=' + whiteDefault.count + ' waited=' + whiteWaited.count);
+  } catch (e) { log('waitMs delayed text', false, String(e && e.message || e)); }
+
+  try {
+    var appendDoc = '<!doctype html><html><body style="margin:0;background:#000"><script>setTimeout(function(){var d=document.createElement("div");d.style.cssText="width:100px;height:100px;background:#00ff00";document.body.appendChild(d);},1200);<\/script></body></html>';
+    var rad = await DT.Screenshot.capture({ html: appendDoc, width: 100, height: 100, dpr: 1 });
+    var rawd = await DT.Screenshot.capture({ html: appendDoc, width: 100, height: 100, dpr: 1, waitMs: 1300 });
+    var cad = sample(await pixels(rad.dataUrl), 50, 50);
+    var caw = sample(await pixels(rawd.dataUrl), 50, 50);
+    log('waitMs: delayed body.appendChild node swept into shot root', cad[1] < 40 && isGreen(caw), 'default=' + JSON.stringify(cad) + ' waited=' + JSON.stringify(caw));
+  } catch (e) { log('waitMs delayed append', false, String(e && e.message || e)); }
+
+  try {
+    var hookAppendDoc = '<!doctype html><html><body style="margin:0;background:#000"><script>window.__screenshotSeek=function(ms){var d=document.createElement("div");d.style.cssText="width:100px;height:100px;background:#0000ff";document.body.appendChild(d);};<\/script></body></html>';
+    var rha = await DT.Screenshot.capture({ html: hookAppendDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var cha = sample(await pixels(rha.dataUrl), 50, 50);
+    var hainfo = (rha.animation && rha.animation.pageSeek) || {};
+    log('page hook appends DOM -> swept into shot root', isBlue(cha) && hainfo.called === true && hainfo.ok === true, 'px=' + JSON.stringify(cha) + ' pageSeek=' + JSON.stringify(hainfo));
+  } catch (e) { log('page hook append DOM', false, String(e && e.message || e)); }
+
+  try {
+    var ra0 = await DT.Screenshot.capture({ html: animHtml(), width: 100, height: 100, dpr: 1, atMs: 0 });
+    var ra5 = await DT.Screenshot.capture({ html: animHtml(), width: 100, height: 100, dpr: 1, atMs: 500 });
+    var ra1 = await DT.Screenshot.capture({ html: animHtml(), width: 100, height: 100, dpr: 1, atMs: 1000 });
+    var ca0 = sample(await pixels(ra0.dataUrl), 50, 50);
+    var ca5 = sample(await pixels(ra5.dataUrl), 50, 50);
+    var ca1 = sample(await pixels(ra1.dataUrl), 50, 50);
+    var a5 = ra5.animation || {};
+    log('atMs CSS animation 0/mid/end (fill both)', isRed(ca0) && isMid(ca5) && isBlue(ca1) && a5.getAnimationsSupported === true && a5.cssSeeked >= 1 && a5.waapiSeeked === 0 && a5.atMsApplied >= 1 && Array.isArray(a5.warnings) && a5.warnings.length === 0,
+      'at0=' + JSON.stringify(ca0) + ' at500=' + JSON.stringify(ca5) + ' at1000=' + JSON.stringify(ca1) + ' anim=' + JSON.stringify(a5));
+  } catch (e) { log('atMs CSS animation', false, String(e && e.message || e)); }
+
+  try {
+    var shortDoc = animHtml({ fill: 'none', dur: 100, base: '#00ff00' });
+    var rs5 = await DT.Screenshot.capture({ html: shortDoc, width: 100, height: 100, dpr: 1, atMs: 50, waitMs: 500 });
+    var rs2 = await DT.Screenshot.capture({ html: shortDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var cs5 = sample(await pixels(rs5.dataUrl), 50, 50);
+    var cs2 = sample(await pixels(rs2.dataUrl), 50, 50);
+    var as5 = rs5.animation || {};
+    log('atMs fill:none 100ms short animation remembered/seeked + end clamp (waitMs=500)', isMid(cs5) && isBlue(cs2) && as5.cssSeeked >= 1 && as5.atMsApplied >= 1,
+      'atMs=50+wait500=' + JSON.stringify(cs5) + ' atMs=500(clamped end)=' + JSON.stringify(cs2) + ' cssSeeked=' + as5.cssSeeked);
+  } catch (e) { log('atMs fill:none short', false, String(e && e.message || e)); }
+
+  try {
+    var transDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000;transition:background 1000ms linear}</style></head><body><div id="a"></div><script>setTimeout(function(){document.getElementById("a").style.background="#0000ff";},400);<\/script></body></html>';
+    var rt0 = await DT.Screenshot.capture({ html: transDoc, width: 100, height: 100, dpr: 1, waitMs: 450, atMs: 0 });
+    var rt5 = await DT.Screenshot.capture({ html: transDoc, width: 100, height: 100, dpr: 1, waitMs: 450, atMs: 500 });
+    var rt1 = await DT.Screenshot.capture({ html: transDoc, width: 100, height: 100, dpr: 1, waitMs: 450, atMs: 1000 });
+    var ct0 = sample(await pixels(rt0.dataUrl), 50, 50);
+    var ct5 = sample(await pixels(rt5.dataUrl), 50, 50);
+    var ct1 = sample(await pixels(rt1.dataUrl), 50, 50);
+    var at5 = rt5.animation || {};
+    log('atMs CSS transition 0/mid/end', isRed(ct0) && isMid(ct5) && isBlue(ct1) && at5.cssSeeked >= 1 && at5.atMsApplied >= 1,
+      'at0=' + JSON.stringify(ct0) + ' at500=' + JSON.stringify(ct5) + ' at1000=' + JSON.stringify(ct1) + ' anim=' + JSON.stringify(at5));
+  } catch (e) { log('atMs CSS transition', false, String(e && e.message || e)); }
+
+  try {
+    var orderDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{position:absolute;left:0;top:0;width:100px;height:100px;background:#ff0000}#b{position:absolute;left:100px;top:0;width:100px;height:100px;background:#00ff00;animation:bg 1000ms linear both}@keyframes bg{from{background:#ff0000}to{background:#0000ff}}</style></head><body><div id="a"></div><div id="b"></div><script>setTimeout(function(){document.getElementById("a").style.background="#00ff00";},1200);<\/script></body></html>';
+    var roA = await DT.Screenshot.capture({ html: orderDoc, width: 200, height: 100, dpr: 1, atMs: 1000 });
+    var poA = await pixels(roA.dataUrl);
+    var oaA = sample(poA, 50, 50), obA = sample(poA, 150, 50);
+    var roB = await DT.Screenshot.capture({ html: orderDoc, width: 200, height: 100, dpr: 1, waitMs: 1400, atMs: 1000 });
+    var poB = await pixels(roB.dataUrl);
+    var oaB = sample(poB, 50, 50), obB = sample(poB, 150, 50);
+    log('waitMs then atMs order; atMs does not advance setTimeout', isRed(oaA) && isBlue(obA) && isGreen(oaB) && isBlue(obB),
+      'atMs only=' + JSON.stringify([oaA, obA]) + ' waitMs+atMs=' + JSON.stringify([oaB, obB]));
+  } catch (e) { log('waitMs+atMs order', false, String(e && e.message || e)); }
+
+  try {
+    var hookDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>window.__screenshotSeek=function(ms){return new Promise(function(resolve){setTimeout(function(){document.getElementById("a").style.background=(ms>=500?"#0000ff":"#ff0000");resolve();},60);});};<\/script></body></html>';
+    var rh6 = await DT.Screenshot.capture({ html: hookDoc, width: 100, height: 100, dpr: 1, atMs: 600 });
+    var rh1 = await DT.Screenshot.capture({ html: hookDoc, width: 100, height: 100, dpr: 1, atMs: 100 });
+    var ch6 = sample(await pixels(rh6.dataUrl), 50, 50);
+    var ch1 = sample(await pixels(rh1.dataUrl), 50, 50);
+    var hinfo = (rh6.animation && rh6.animation.pageSeek) || {};
+    log('page hook __screenshotSeek(ms) async Promise', isBlue(ch6) && isRed(ch1) && hinfo.called === true && hinfo.ok === true && hinfo.returnedPromise === true && rh6.animation.atMsApplied === 0 && /页面钩子/.test(String(rh6.animation.warning || '')),
+      'at600=' + JSON.stringify(ch6) + ' at100=' + JSON.stringify(ch1) + ' pageSeek=' + JSON.stringify(hinfo) + ' warning=' + String(rh6.animation.warning || ''));
+  } catch (e) { log('page hook async', false, String(e && e.message || e)); }
+
+  try {
+    var thenDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>window.__screenshotSeek=function(ms){document.getElementById("a").style.background="#0000ff";return {then:function(){}};};<\/script></body></html>';
+    var rtrap = await DT.Screenshot.capture({ html: thenDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var ctrap = sample(await pixels(rtrap.dataUrl), 50, 50);
+    var tinfo = (rtrap.animation && rtrap.animation.pageSeek) || {};
+    log('page hook non-Promise thenable ignored (GSAP trap)', isBlue(ctrap) && tinfo.ok === true && tinfo.returnedPromise === false && tinfo.timedOut === false && rtrap.elapsedMs < 3000,
+      'px=' + JSON.stringify(ctrap) + ' elapsed=' + rtrap.elapsedMs + ' pageSeek=' + JSON.stringify(tinfo));
+  } catch (e) { log('page hook thenable', false, String(e && e.message || e)); }
+
+  try {
+    var throwDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>window.__screenshotSeek=function(){throw new Error("hook boom");};<\/script></body></html>';
+    var rthrow = await DT.Screenshot.capture({ html: throwDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var cthrow = sample(await pixels(rthrow.dataUrl), 50, 50);
+    var throwInfo = (rthrow.animation && rthrow.animation.pageSeek) || {};
+    log('page hook throw -> warning, capture still succeeds', isRed(cthrow) && throwInfo.called === true && throwInfo.ok === false && /hook boom/.test(String(throwInfo.error || '')) && /hook boom/.test(String(rthrow.animation.warning || '')),
+      'px=' + JSON.stringify(cthrow) + ' pageSeek=' + JSON.stringify(throwInfo) + ' warning=' + String(rthrow.animation.warning || ''));
+  } catch (e) { log('page hook throw', false, String(e && e.message || e)); }
+
+  try {
+    var notCalled = await DT.Screenshot.capture({ html: hookDoc, width: 100, height: 100, dpr: 1 });
+    var cnot = sample(await pixels(notCalled.dataUrl), 50, 50);
+    log('page hook not called when atMs omitted', isRed(cnot) && notCalled.animation === null, 'px=' + JSON.stringify(cnot) + ' animation=' + notCalled.animation);
+  } catch (e) { log('page hook no atMs', false, String(e && e.message || e)); }
+
+  try {
+    var simpleDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div></body></html>';
+    var rnone = await DT.Screenshot.capture({ html: simpleDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var cnone = sample(await pixels(rnone.dataUrl), 50, 50);
+    var ninfo = rnone.animation || {};
+    log('atMs no animations -> no error + warning', rnone.ok === true && isRed(cnone) && ninfo.found === 0 && ninfo.atMsApplied === 0 && ninfo.getAnimationsSupported === true && ninfo.pageSeek.called === false && /未找到可 seek/.test(String(ninfo.warning || '')),
+      'px=' + JSON.stringify(cnone) + ' anim=' + JSON.stringify(ninfo));
+  } catch (e) { log('atMs no animations', false, String(e && e.message || e)); }
+
+  try {
+    var noGetDoc = '<!doctype html><html><body style="margin:0"><div style="width:100px;height:100px;background:#ff0000"></div><script>Document.prototype.getAnimations=undefined;<\/script></body></html>';
+    var rnog = await DT.Screenshot.capture({ html: noGetDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var cnog = sample(await pixels(rnog.dataUrl), 50, 50);
+    var nogInfo = rnog.animation || {};
+    log('atMs without getAnimations -> no error + warning', rnog.ok === true && isRed(cnog) && nogInfo.getAnimationsSupported === false && nogInfo.atMsApplied === 0 && /不支持 document\.getAnimations/.test(String(nogInfo.warning || '')),
+      'px=' + JSON.stringify(cnog) + ' anim=' + JSON.stringify(nogInfo));
+  } catch (e) { log('atMs without getAnimations', false, String(e && e.message || e)); }
+
+  try {
+    var delayNone = animHtml({ fill: 'none', dur: 1000, base: '#00ff00', delay: 500 });
+    var delayBoth = animHtml({ fill: 'both', dur: 1000, base: '#00ff00', delay: 500 });
+    var rdn25 = await DT.Screenshot.capture({ html: delayNone, width: 100, height: 100, dpr: 1, atMs: 250 });
+    var rdn10 = await DT.Screenshot.capture({ html: delayNone, width: 100, height: 100, dpr: 1, atMs: 1000 });
+    var rdn15 = await DT.Screenshot.capture({ html: delayNone, width: 100, height: 100, dpr: 1, atMs: 1500 });
+    var rdb25 = await DT.Screenshot.capture({ html: delayBoth, width: 100, height: 100, dpr: 1, atMs: 250 });
+    var cdn25 = sample(await pixels(rdn25.dataUrl), 50, 50);
+    var cdn10 = sample(await pixels(rdn10.dataUrl), 50, 50);
+    var cdn15 = sample(await pixels(rdn15.dataUrl), 50, 50);
+    var cdb25 = sample(await pixels(rdb25.dataUrl), 50, 50);
+    log('atMs delay handling + clamp (delay=500ms, duration=1000ms)',
+      isGreen(cdn25) && isMid(cdn10) && isBlue(cdn15) && isRed(cdb25),
+      'fill:none@250(delay)=' + JSON.stringify(cdn25) + ' @1000=' + JSON.stringify(cdn10) + ' @1500(clamp)=' + JSON.stringify(cdn15) + ' fill:both@250=' + JSON.stringify(cdb25));
+  } catch (e) { log('atMs delay/clamp', false, String(e && e.message || e)); }
+
+  try {
+    var takesDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#00ff00;animation:bg 1000ms linear both}@keyframes bg{from{background:#ff0000}to{background:#0000ff}}</style></head><body><div id="a"></div><script>window.__screenshotSeek=function(ms){try{document.getAnimations().forEach(function(a){try{a.pause();a.currentTime=750;}catch(e){}});}catch(e){}};window.__screenshotSeek.takesCSS=true;<\/script></body></html>';
+    var rtc = await DT.Screenshot.capture({ html: takesDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var ctc = sample(await pixels(rtc.dataUrl), 50, 50);
+    var tcinfo = rtc.animation || {};
+    var tcps = tcinfo.pageSeek || {};
+    log('page hook takesCSS=true -> engine skips own CSS/WAAPI seek',
+      ctc[0] < 100 && ctc[2] > 150 && tcinfo.cssSkipped === true && tcinfo.cssSeeked === 0 && tcinfo.waapiSeeked === 0 && tcinfo.smilSeeked === 0 && tcinfo.atMsApplied === 0 &&
+        tcps.takesCSS === true && tcps.ok === true && Array.isArray(tcinfo.warnings) && tcinfo.warnings.length === 0,
+      'px@750=' + JSON.stringify(ctc) + ' animation=' + JSON.stringify(tcinfo));
+  } catch (e) { log('page hook takesCSS', false, String(e && e.message || e)); }
+
+  try {
+    var hangDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>window.__screenshotSeek=function(ms){document.getElementById("a").style.background="#0000ff";return new Promise(function(){});};<\/script></body></html>';
+    var rhang = await DT.Screenshot.capture({ html: hangDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var chang = sample(await pixels(rhang.dataUrl), 50, 50);
+    var hinfo2 = (rhang.animation && rhang.animation.pageSeek) || {};
+    log('page hook never-resolving Promise -> ~800ms timeout warning, capture continues',
+      isBlue(chang) && hinfo2.called === true && hinfo2.ok === false && hinfo2.timedOut === true && hinfo2.returnedPromise === true && /800ms/.test(String(hinfo2.error || '')) &&
+        /800ms/.test(String((rhang.animation && rhang.animation.warning) || '')) && rhang.elapsedMs >= 750 && rhang.elapsedMs < 3500,
+      'px=' + JSON.stringify(chang) + ' elapsed=' + rhang.elapsedMs + ' pageSeek=' + JSON.stringify(hinfo2));
+  } catch (e) { log('page hook timeout', false, String(e && e.message || e)); }
+
+  try {
+    var idemDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>window.__calls=0;window.__screenshotSeek=function(ms){window.__calls++;var c=window.__calls;return Promise.resolve().then(function(){document.getElementById("a").style.background=(c===1?"#00ff00":"#ff0000");});};<\/script></body></html>';
+    var ri1 = await DT.Screenshot.capture({ html: idemDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var ri2 = await DT.Screenshot.capture({ html: idemDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var ci1 = sample(await pixels(ri1.dataUrl), 50, 50);
+    var ci2 = sample(await pixels(ri2.dataUrl), 50, 50);
+    log('page hook called once per capture (no concurrent/duplicate call)',
+      isGreen(ci1) && isGreen(ci2) && ri1.animation.pageSeek.called === true && ri2.animation.pageSeek.called === true,
+      'first=' + JSON.stringify(ci1) + ' second=' + JSON.stringify(ci2));
+  } catch (e) { log('page hook single-call', false, String(e && e.message || e)); }
+
+  try {
+    var throttleDoc = '<!doctype html><html><head><style>html,body{margin:0}#a{width:100px;height:100px;background:#ff0000}</style></head><body><div id="a"></div><script>var _st=window.setTimeout;window.setTimeout=function(fn,ms){return _st(fn, Math.max(Number(ms)||0, 1200));};<\/script></body></html>';
+    var rth = await DT.Screenshot.capture({ html: throttleDoc, width: 100, height: 100, dpr: 1, waitMs: 200 });
+    var cth = sample(await pixels(rth.dataUrl), 50, 50);
+    var timingTh = rth.timing || {};
+    log('waitMs uses real clock+rAF when setTimeout is throttled (min 1200ms)',
+      isRed(cth) && timingTh.waitMs === 200 && timingTh.waitElapsedMs >= 190 && timingTh.waitElapsedMs <= 700 && rth.elapsedMs < 1800,
+      'px=' + JSON.stringify(cth) + ' waitElapsed=' + timingTh.waitElapsedMs + ' total=' + rth.elapsedMs + ' timing=' + JSON.stringify(timingTh));
+  } catch (e) { log('waitMs throttled timers', false, String(e && e.message || e)); }
+
+  try {
+    var svgDoc = '<!doctype html><html><body style="margin:0;background:#000"><svg width="100" height="100" style="display:block"><rect width="100" height="100" fill="#ff0000"><animate attributeName="fill" values="#ff0000;#0000ff" dur="1s" fill="freeze"></animate></rect></svg></body></html>';
+    var rv0 = await DT.Screenshot.capture({ html: svgDoc, width: 100, height: 100, dpr: 1, atMs: 0 });
+    var rv5 = await DT.Screenshot.capture({ html: svgDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var rv1 = await DT.Screenshot.capture({ html: svgDoc, width: 100, height: 100, dpr: 1, atMs: 1000 });
+    var cv0 = sample(await pixels(rv0.dataUrl), 50, 50);
+    var cv5 = sample(await pixels(rv5.dataUrl), 50, 50);
+    var cv1 = sample(await pixels(rv1.dataUrl), 50, 50);
+    var vinfo = rv5.animation || {};
+    log('atMs SVG SMIL animate 0/mid/end', isRed(cv0) && isMid(cv5) && isBlue(cv1) && vinfo.smilFound >= 1 && vinfo.smilSeeked >= 1 && vinfo.atMsApplied >= 1,
+      'at0=' + JSON.stringify(cv0) + ' at500=' + JSON.stringify(cv5) + ' at1000=' + JSON.stringify(cv1) + ' smil=' + vinfo.smilFound + '/' + vinfo.smilSeeked);
+  } catch (e) { log('atMs SVG SMIL', false, String(e && e.message || e)); }
+
+  try {
+    var waapiDoc = '<!doctype html><html><body style="margin:0"><div id="a" style="width:100px;height:100px;background:#00ff00"></div><script>document.getElementById("a").animate([{background:"#ff0000"},{background:"#0000ff"}],{duration:1000,fill:"both"});<\/script></body></html>';
+    var rw0 = await DT.Screenshot.capture({ html: waapiDoc, width: 100, height: 100, dpr: 1, atMs: 0 });
+    var rw5 = await DT.Screenshot.capture({ html: waapiDoc, width: 100, height: 100, dpr: 1, atMs: 500 });
+    var rw1 = await DT.Screenshot.capture({ html: waapiDoc, width: 100, height: 100, dpr: 1, atMs: 1000 });
+    var cw0 = sample(await pixels(rw0.dataUrl), 50, 50);
+    var cw5 = sample(await pixels(rw5.dataUrl), 50, 50);
+    var cw1 = sample(await pixels(rw1.dataUrl), 50, 50);
+    var winfo = rw5.animation || {};
+    log('atMs WAAPI element.animate 0/mid/end', isRed(cw0) && isMid(cw5) && isBlue(cw1) && winfo.waapiSeeked >= 1 && winfo.cssSeeked === 0 && winfo.atMsApplied >= 1,
+      'at0=' + JSON.stringify(cw0) + ' at500=' + JSON.stringify(cw5) + ' at1000=' + JSON.stringify(cw1) + ' waapiSeeked=' + winfo.waapiSeeked + ' cssSeeked=' + winfo.cssSeeked);
+  } catch (e) { log('atMs WAAPI element.animate', false, String(e && e.message || e)); }
+
+  try {
+    var lateDoc = '<!doctype html><html><body style="margin:0"><div id="a" style="width:100px;height:100px;background:#00ff00"></div><script>setTimeout(function(){document.getElementById("a").animate([{background:"#ff0000"},{background:"#0000ff"}],{duration:1000,fill:"both"});},300);<\/script></body></html>';
+    var rl5 = await DT.Screenshot.capture({ html: lateDoc, width: 100, height: 100, dpr: 1, waitMs: 400, atMs: 500 });
+    var cl5 = sample(await pixels(rl5.dataUrl), 50, 50);
+    var linfo = rl5.animation || {};
+    log('atMs animation created during waitMs (element.animate at 300ms)', isMid(cl5) && linfo.waapiSeeked >= 1 && linfo.atMsApplied >= 1,
+      'px=' + JSON.stringify(cl5) + ' waapiSeeked=' + linfo.waapiSeeked + ' added2=' + linfo.addedOnSecondPass);
+  } catch (e) { log('atMs late animation', false, String(e && e.message || e)); }
+
+  try {
+    var tcalls = 0;
+    var tr = await DT.Screenshot.runTransientRetry(async function () {
+      tcalls++;
+      if (tcalls === 1) { var e1 = new Error('first'); e1.code = 'EIO'; e1.reason = 'EShotFailed'; e1.transient = true; throw e1; }
+      return { ok: true };
+    });
+    var tcalls2 = 0; var terr = null;
+    try {
+      await DT.Screenshot.runTransientRetry(async function () {
+        tcalls2++;
+        var e2 = new Error('x ' + tcalls2); e2.code = 'EIO'; e2.reason = 'EShotFailed'; e2.transient = true; throw e2;
+      });
+    } catch (e) { terr = e; }
+    log('runTransientRetry: once on transient, stop after 2', tcalls === 2 && tr.captureAttempts === 2 && tr.retried === true && tcalls2 === 2 && !!terr && terr.retried === true && terr.captureAttempts === 2 && /x 2/.test(terr.message),
+      'successCalls=' + tcalls + ' failCalls=' + tcalls2 + ' err=' + String(terr && terr.message));
+  } catch (e) { log('runTransientRetry', false, String(e && e.message || e)); }
+
+  try {
+    var errs2 = [];
+    async function expectErr2(fn, code) {
+      try { await fn(); errs2.push('no-error:' + code); } catch (e) { if (e.code !== code) errs2.push((e.code || '?') + '!=' + code); }
+    }
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', waitMs: -1 }); }, 'EINVAL');
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', waitMs: 5001 }); }, 'EINVAL');
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', waitMs: 1.5 }); }, 'EINVAL');
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', atMs: -1 }); }, 'EINVAL');
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', atMs: 300001 }); }, 'EINVAL');
+    await expectErr2(function () { return DT.Screenshot.capture({ html: '<div>x</div>', atMs: 1.5 }); }, 'EINVAL');
+    log('parameter validation waitMs/atMs', errs2.length === 0, errs2.join(',') || 'all rejected');
+  } catch (e) { log('parameter validation waitMs/atMs', false, String(e && e.message || e)); }
+
+  /* ================= 2.4.3：F4 滚动 / F1 canvasMode / JS-only ================= */
+  try {
+    var scrollBase = '<!doctype html><html><head><style>html,body{margin:0}' +
+      '#sc{height:100px;overflow:auto}.row{height:100px}.r1{background:#ff0000}.r2{background:#00ff00}' +
+      '</style></head><body><div id="sc"><div class="row r1"></div><div class="row r2"></div></div></body></html>';
+    var rNoScan = await DT.Screenshot.capture({ html: scrollBase, width: 100, height: 100, dpr: 1 });
+    var cNoScroll = sample(await pixels(rNoScan.dataUrl), 50, 50);
+    var noScrollWarn = (rNoScan.warnings || []).some(function (w) { return /window\.scrollTo|整体滚动/.test(String(w)); });
+    log('F4 no-scroll page unchanged (scrollRestored=0, no doc warning)',
+      isRed(cNoScroll) && rNoScan.scrollRestored === 0 && rNoScan.documentScroll === 'unsupported' && !noScrollWarn,
+      'px=' + JSON.stringify(cNoScroll) + ' scrollRestored=' + rNoScan.scrollRestored + ' documentScroll=' + rNoScan.documentScroll + ' warnings=' + JSON.stringify(rNoScan.warnings));
+
+    var syncDoc = scrollBase.replace('</body>', '<script>document.getElementById("sc").scrollTop=100;<\/script></body>');
+    var rSyncScroll = await DT.Screenshot.capture({ html: syncDoc, width: 100, height: 100, dpr: 1 });
+    var cSyncScroll = sample(await pixels(rSyncScroll.dataUrl), 50, 50);
+    log('F4 sync inner scrollTop restored before move (first row becomes green)',
+      isGreen(cSyncScroll) && rSyncScroll.scrollRestored >= 1 && rSyncScroll.documentScroll === 'unsupported',
+      'px=' + JSON.stringify(cSyncScroll) + ' scrollRestored=' + rSyncScroll.scrollRestored + ' documentScroll=' + rSyncScroll.documentScroll);
+
+    var asyncDoc = scrollBase.replace('</body>', '<script>setTimeout(function(){document.getElementById("sc").scrollTop=100;},250);<\/script></body>');
+    var rAsyncScroll = await DT.Screenshot.capture({ html: asyncDoc, width: 100, height: 100, dpr: 1, waitMs: 500 });
+    var cAsyncScroll = sample(await pixels(rAsyncScroll.dataUrl), 50, 50);
+    log('F4 async inner scroll during waitMs (first row becomes green; differs from baseline red)',
+      isRed(cNoScroll) && isGreen(cAsyncScroll) && rAsyncScroll.waitMs === 500,
+      'baseline=' + JSON.stringify(cNoScroll) + ' async=' + JSON.stringify(cAsyncScroll));
+
+    var shadowDoc = '<!doctype html><html><head><style>html,body{margin:0}</style></head><body><div id="host"></div>' +
+      '<script>var s=document.getElementById("host").attachShadow({mode:"open"});' +
+      's.innerHTML=\'<style>#sc{height:100px;overflow:auto}.row{height:100px}.r1{background:#ff0000}.r2{background:#00ff00}</style>' +
+      '<div id="sc"><div class="row r1"></div><div class="row r2"></div></div>\';' +
+      's.getElementById("sc").scrollTop=100;<\/script></body></html>';
+    var rShadowScroll = await DT.Screenshot.capture({ html: shadowDoc, width: 100, height: 100, dpr: 1 });
+    var cShadowScroll = sample(await pixels(rShadowScroll.dataUrl), 50, 50);
+    log('F4 open Shadow DOM scrollTop restored', isGreen(cShadowScroll) && rShadowScroll.scrollRestored >= 1,
+      'px=' + JSON.stringify(cShadowScroll) + ' scrollRestored=' + rShadowScroll.scrollRestored);
+
+    var docScrollDoc = '<!doctype html><html><head><style>html,body{margin:0}.top{height:200px;background:#ff0000}.low{height:500px;background:#00ff00}</style></head>' +
+      '<body><div class="top"></div><div class="low"></div><script>window.scrollTo(0,250);<\/script></body></html>';
+    var rDocScroll = await DT.Screenshot.capture({ html: docScrollDoc, width: 100, height: 200, dpr: 1 });
+    var docScrollWarn = (rDocScroll.warnings || []).some(function (w) { return /window\.scrollTo|整体滚动/.test(String(w)); });
+    log('F4 document/window scroll unsupported + warning',
+      rDocScroll.documentScroll === 'unsupported' && docScrollWarn && rDocScroll.ok === true,
+      'documentScroll=' + rDocScroll.documentScroll + ' warnings=' + JSON.stringify(rDocScroll.warnings));
+  } catch (e) { log('F4 scroll', false, String(e && e.message || e)); }
+
+  try {
+    var canvasBase = '<!doctype html><html><head><style>html,body{margin:0;background:#000}</style></head><body>' +
+      '<canvas id="cv" width="50" height="50" style="display:block;width:100px;height:100px"></canvas>' +
+      '<script>var c=document.getElementById("cv");var x=c.getContext("2d");x.fillStyle="#00ff00";x.fillRect(0,0,50,50);<\/script></body></html>';
+    var rCanvasOff = await DT.Screenshot.capture({ html: canvasBase, width: 100, height: 100, dpr: 1 });
+    log('F1 canvasMode off (default): found counted, no DOM conversion',
+      rCanvasOff.canvasMode === 'off' && rCanvasOff.canvas && rCanvasOff.canvas.found === 1 &&
+        rCanvasOff.canvas.converted === 0 && rCanvasOff.canvas.skipped.length === 0,
+      JSON.stringify(rCanvasOff.canvas));
+
+    var canvasCss = '<!doctype html><html><head><style>html,body{margin:0;background:#000}</style></head><body>' +
+      '<canvas id="cv" width="50" height="50" style="display:block;width:80px;height:60px;border:6px solid rgb(255,0,0);box-sizing:content-box;transform:translateX(20px)"></canvas>' +
+      '<script>var c=document.getElementById("cv");var x=c.getContext("2d");x.fillStyle="#00ff00";x.fillRect(0,0,50,50);<\/script></body></html>';
+    var rCanvas = await DT.Screenshot.capture({ html: canvasCss, width: 200, height: 100, dpr: 1, canvasMode: 'convert' });
+    var pxCanvas = await pixels(rCanvas.dataUrl);
+    var cGreen = sample(pxCanvas, 50, 30);
+    var cBorder = sample(pxCanvas, 22, 30);
+    var cOutside = sample(pxCanvas, 10, 30);
+    log('F1 canvasMode convert 2D canvas -> img (CSS size/border/transform preserved)',
+      rCanvas.canvas.found === 1 && rCanvas.canvas.converted === 1 && rCanvas.canvas.skipped.length === 0 &&
+        isGreen(cGreen) && isRed(cBorder) && cOutside[0] < 30 && cOutside[1] < 30 && cOutside[2] < 30,
+      'canvas=' + JSON.stringify(rCanvas.canvas) + ' green=' + JSON.stringify(cGreen) + ' border=' + JSON.stringify(cBorder) + ' outside=' + JSON.stringify(cOutside));
+
+    var rNoCanvas = await DT.Screenshot.capture({ html: '<div style="width:10px;height:10px;background:#00ff00"></div>', width: 50, height: 50, dpr: 1, canvasMode: 'convert' });
+    log('F1 canvasMode convert with no canvas', rNoCanvas.canvas.found === 0 && rNoCanvas.canvas.converted === 0 && rNoCanvas.canvas.skipped.length === 0,
+      JSON.stringify(rNoCanvas.canvas));
+
+    var probeGl = null;
+    try { var pc = document.createElement('canvas'); probeGl = pc.getContext('webgl') || pc.getContext('experimental-webgl') || pc.getContext('webgl2'); } catch (e) {}
+    if (!probeGl) {
+      log('F1 canvas WebGL skipped', true, 'SKIP: this browser has no WebGL context');
+    } else {
+      var glDoc = '<!doctype html><html><head><style>html,body{margin:0;background:#000}</style></head><body>' +
+        '<canvas id="gl" width="50" height="50" style="display:block;width:100px;height:100px"></canvas>' +
+        '<script>var c=document.getElementById("gl");var gl=c.getContext("webgl")||c.getContext("experimental-webgl");' +
+        'if(gl){gl.clearColor(0,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);}<\/script></body></html>';
+      var rCanvasGl = await DT.Screenshot.capture({ html: glDoc, width: 100, height: 100, dpr: 1, canvasMode: 'convert' });
+      var glWarn = (rCanvasGl.warnings || []).some(function (w) { return /canvasMode=convert/.test(String(w)); });
+      log('F1 canvasMode convert keeps WebGL canvas + warning',
+        rCanvasGl.ok === true && rCanvasGl.canvas.found === 1 && rCanvasGl.canvas.converted === 0 &&
+          rCanvasGl.canvas.skipped.length === 1 && rCanvasGl.canvas.skipped[0].reason === 'webgl' && glWarn,
+        'canvas=' + JSON.stringify(rCanvasGl.canvas) + ' warnings=' + JSON.stringify(rCanvasGl.warnings));
+    }
+    log('F1 canvas tainted skipped', true, 'SKIP: CSP blocks cross-origin image fixtures inside the hidden screenshot iframe, cannot build a tainted 2D canvas here');
+
+    var errsC = [];
+    async function expectErrC(fn, code) {
+      try { await fn(); errsC.push('no-error:' + code); } catch (e) { if (e.code !== code) errsC.push((e.code || '?') + '!=' + code); }
+    }
+    await expectErrC(function () { return DT.Screenshot.capture({ html: canvasBase, width: 100, height: 100, dpr: 1, canvasMode: 'on' }); }, 'EINVAL');
+    log('F1 canvasMode validation', errsC.length === 0, errsC.join(',') || 'canvasMode=on rejected');
+  } catch (e) { log('F1 canvas', false, String(e && e.message || e)); }
+
+  try {
+    fixtures['/site/kn.js'] = 'window.__kn=(window.__kn||0)+1;';
+    fixtures['/site/kn2.js'] = 'window.__kn=(window.__kn||0)+2;';
+    fixtures['/site/kn-main.js'] = 'window.__kn=(window.__kn||0)+4;var a=document.getElementById("app");' +
+      'a.style.cssText="width:100px;height:100px;background:"+(window.__kn===7?"#00ff00":"#ff0000");a.textContent=String(window.__kn);';
+    fixtures['/site/kn-single.js'] = 'var a=document.getElementById("app");a.style.cssText="width:100px;height:100px;background:#00ff00";a.textContent="single";';
+    fixtures['/site/kn-esm.mjs'] = 'import { x } from "./kn-mod.mjs";document.getElementById("app").textContent=String(x);';
+    fixtures['/site/kn-mod.mjs'] = 'export const x=42;';
+
+    var rJsSingle = await DT.Screenshot.capture({ ws: 'default', path: '/site/kn-single.js', rootPath: '/site', width: 100, height: 100, dpr: 1 });
+    var cJsSingle = sample(await pixels(rJsSingle.dataUrl), 50, 50);
+    log('JS-only single .js path via #app harness',
+      isGreen(cJsSingle) && rJsSingle.source.kind === 'js' && rJsSingle.source.entry === '/site/kn-single.js' &&
+        rJsSingle.source.scriptCount === 1 && rJsSingle.scriptErrors.length === 0,
+      'px=' + JSON.stringify(cJsSingle) + ' source=' + JSON.stringify(rJsSingle.source) + ' scriptErrors=' + JSON.stringify(rJsSingle.scriptErrors));
+
+    readLog.length = 0;
+    var rJsScripts = await DT.Screenshot.capture({
+      ws: 'default', path: '/site/kn-main.js', scripts: ['/site/kn.js', '/site/kn2.js'],
+      rootPath: '/site', width: 100, height: 100, dpr: 1
+    });
+    var cJsScripts = sample(await pixels(rJsScripts.dataUrl), 50, 50);
+    log('JS-only path + scripts execute in order, entry last (1+2+4=7 green)',
+      isGreen(cJsScripts) && rJsScripts.source.kind === 'scripts' && rJsScripts.source.scriptCount === 3 &&
+        rJsScripts.source.scripts.join(',') === '/site/kn.js,/site/kn2.js,/site/kn-main.js' &&
+        readLog.join(',') === '/site/kn.js,/site/kn2.js,/site/kn-main.js',
+      'px=' + JSON.stringify(cJsScripts) + ' source=' + JSON.stringify(rJsScripts.source) + ' reads=' + JSON.stringify(readLog));
+
+    readLog.length = 0;
+    var rJsMissing = await DT.Screenshot.capture({
+      ws: 'default', path: '/site/kn-main.js', scripts: ['/site/kn-missing.js', '/site/kn.js'],
+      rootPath: '/site', width: 100, height: 100, dpr: 1
+    });
+    var cJsMissing = sample(await pixels(rJsMissing.dataUrl), 50, 50);
+    log('JS-only missing helper reports scriptErrors/warning, capture continues',
+      rJsMissing.ok === true && rJsMissing.source.scriptCount === 2 && rJsMissing.source.scriptErrors.length === 1 &&
+        rJsMissing.scriptErrors.length === 1 && rJsMissing.scriptErrors[0].path === '/site/kn-missing.js' &&
+        (rJsMissing.warnings || []).some(function (w) { return /scripts 读取失败/.test(String(w)); }) && isRed(cJsMissing),
+      'px=' + JSON.stringify(cJsMissing) + ' source=' + JSON.stringify(rJsMissing.source) + ' warnings=' + JSON.stringify(rJsMissing.warnings));
+
+    readLog.length = 0;
+    var rJsEsm = await DT.Screenshot.capture({ ws: 'default', path: '/site/kn-esm.mjs', rootPath: '/site', width: 100, height: 100, dpr: 1 });
+    log('JS-only .mjs treated as classic: ESM import not parsed/resolved, error reported',
+      rJsEsm.ok === true && rJsEsm.source.kind === 'js' && rJsEsm.scriptErrors.length >= 1 &&
+        readLog.indexOf('/site/kn-mod.mjs') < 0 &&
+        (rJsEsm.warnings || []).some(function (w) { return /JS\/scripts 执行错误/.test(String(w)); }),
+      'source=' + JSON.stringify(rJsEsm.source) + ' scriptErrors=' + JSON.stringify(rJsEsm.scriptErrors) + ' warnings=' + JSON.stringify(rJsEsm.warnings) + ' reads=' + JSON.stringify(readLog));
+
+    var errsJ = [];
+    async function expectErrJ(fn, code) {
+      try { await fn(); errsJ.push('no-error:' + code); } catch (e) { if (e.code !== code) errsJ.push((e.code || '?') + '!=' + code); }
+    }
+    var readsBeforeGuard = readLog.length;
+    await expectErrJ(function () { return DT.Screenshot.capture({ ws: 'default', path: '/site/kn-other.js', rootPath: '/other', width: 100, height: 100, dpr: 1 }); }, 'EROOT');
+    await expectErrJ(function () {
+      return DT.Screenshot.capture({ ws: 'default', path: '/site/kn-main.js', scripts: ['/site/../outside.js'], rootPath: '/site', width: 100, height: 100, dpr: 1 });
+    }, 'EROOT');
+    await expectErrJ(function () { return DT.Screenshot.capture({ ws: 'default', path: '/site/style.css', rootPath: '/site', width: 100, height: 100, dpr: 1 }); }, 'EINVAL');
+    await expectErrJ(function () { return DT.Screenshot.capture({ html: '<div>x</div>', scripts: ['/site/kn.js'], width: 100, height: 100, dpr: 1 }); }, 'EINVAL');
+    log('JS-only rootPath guard + invalid ext/scripts rejected without reads',
+      errsJ.length === 0 && readLog.length === readsBeforeGuard,
+      'errors=' + errsJ.join(',') + ' newReads=' + JSON.stringify(readLog.slice(readsBeforeGuard)));
+  } catch (e) { log('JS-only', false, String(e && e.message || e)); }
+
+  window.__spike = { done: true, results: results };
+})().catch(function (e) { window.__spike = { done: true, results: [{ name: 'fatal', ok: false, detail: String(e && e.stack || e) }] }; document.getElementById('out').textContent = 'FATAL ' + (e && e.stack || e); });
+</script>
+</body>
+</html>

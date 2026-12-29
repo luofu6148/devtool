@@ -1,0 +1,1614 @@
+<!DOCTYPE html>
+<!--
+  Agent UI 浏览器 smoke（非 node --test 的一部分）。
+  用法示例（在项目根目录）：
+    python3 -m http.server 8899 --bind 127.0.0.1 &
+    chromium --headless=new --no-sandbox --disable-gpu \
+      --user-data-dir=/tmp/chrome-agent-smoke --virtual-time-budget=30000 \
+      --dump-dom http://127.0.0.1:8899/tests/ui-smoke.html
+  结果在 #results 的 JSON 与 <title>（smoke:通过数/总数）中。
+  它用内存 store/settings 和假 Provider/host 覆盖：新建/切换/重命名/置顶/归档/删除、
+  流式/工具卡片/Markdown/XSS、排队/停止、任务面板、设置保存与密钥边界、关闭/FAB/destroy。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-ui-smoke</title>
+</head>
+<body>
+<pre id="results" style="white-space:pre-wrap;word-break:break-word;padding:12px"></pre>
+<script src="../src/agent/util.js"></script>
+<script src="../src/agent/session-store.js"></script>
+<script src="../src/agent/prompt.js"></script>
+<script src="../src/agent/providers/openai.js"></script>
+<script src="../src/agent/context/token-meter.js"></script>
+<script src="../src/agent/context/compactor.js"></script>
+<script src="../src/agent/tools/registry.js"></script>
+<script src="../src/agent/tools/catalog.js"></script>
+<script src="../src/agent/tools/top-level.js"></script>
+<script src="../src/agent/loop.js"></script>
+<script src="../src/agent/service.js"></script>
+<script src="../src/agent/settings-store.js"></script>
+<script src="../src/agent/boot.js"></script>
+<script src="../src/agent/ui/styles.js"></script>
+<script src="../src/agent/ui/helpers.js"></script>
+<script src="../src/agent/ui/dom.js"></script>
+<script src="../src/agent/ui/index.js"></script>
+<script>
+(async function () {
+  'use strict';
+  var AG = window.__DEVTOOL_AGENT__;
+  var checks = [];
+  var errors = [];
+  var modals = [];
+  var toasts = [];
+  var modalResult = true;
+  var listModelsCalls = 0;
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function check(name, ok, detail) {
+    checks.push({ name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail).slice(0, 400) });
+    if (!ok) errors.push(name + ': ' + (detail === undefined ? '' : String(detail).slice(0, 800)));
+  }
+  async function waitFor(fn, timeoutMs, label) {
+    var started = Date.now();
+    for (;;) {
+      var v = false;
+      try { v = await fn(); } catch (e) { v = false; }
+      if (v) return v;
+      if (Date.now() - started > (timeoutMs || 2500)) throw new Error('timeout waiting: ' + (label || 'condition'));
+      await sleep(15);
+    }
+  }
+  function abortErr() {
+    var e = new Error('aborted by user');
+    e.code = 'EABORT';
+    e.aborted = true;
+    return e;
+  }
+  function abortableWait(ms, signal) {
+    return new Promise(function (resolve, reject) {
+      if (signal && signal.aborted) { reject(abortErr()); return; }
+      var timer = setTimeout(function () { cleanup(); resolve(); }, ms);
+      function onAbort() { cleanup(); reject(abortErr()); }
+      function cleanup() {
+        clearTimeout(timer);
+        if (signal && signal.removeEventListener) signal.removeEventListener('abort', onAbort);
+      }
+      if (signal && signal.addEventListener) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  function lastUserText(request) {
+    var msgs = (request && request.messages) || [];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].role === 'user') {
+        if (typeof msgs[i].content === 'string') return msgs[i].content;
+        return JSON.stringify(msgs[i].content || '');
+      }
+    }
+    return '';
+  }
+  var providerCalls = [];
+  function fakeFactory(cfg) {
+    return {
+      kind: 'fake',
+      async streamChat(request, options) {
+        options = options || {};
+        var msgs = (request && request.messages) || [];
+        var user = lastUserText(request);
+        providerCalls.push({ model: cfg.model, hasTool: msgs.some(function (m) { return m && m.role === 'tool'; }), user: user });
+        if (user.indexOf('长任务') >= 0) {
+          await sleep(20);
+          if (options.signal && options.signal.aborted) throw abortErr();
+          if (options.onEvent) options.onEvent({ type: 'text-delta', text: '开始长任务…' });
+          if (options.onEvent) options.onEvent({ type: 'usage', usage: { promptTokens: 30, completionTokens: 6 } });
+          await abortableWait(5000, options.signal);
+          return { ok: true, content: '开始长任务…', reasoning: '', toolCalls: [], finishReason: 'stop', usage: { promptTokens: 30, completionTokens: 6 } };
+        }
+        if (msgs.some(function (m) { return m && m.role === 'tool'; })) {
+          await sleep(10);
+          var finalContent = '文件已读取，结论：**ok**。';
+          if (options.onEvent) options.onEvent({ type: 'text-delta', text: finalContent });
+          if (options.onEvent) options.onEvent({ type: 'usage', usage: { promptTokens: 20, completionTokens: 4 } });
+          return { ok: true, content: finalContent, reasoning: '', toolCalls: [], finishReason: 'stop', usage: { promptTokens: 20, completionTokens: 4 } };
+        }
+        await sleep(10);
+        var content = '先读取文件。\n\n<img src=x onerror="window.__xss=1">\n\n```js\nconsole.log(1)\n```';
+        if (options.onEvent) options.onEvent({ type: 'text-delta', text: content });
+        if (options.onEvent) options.onEvent({ type: 'usage', usage: { promptTokens: 12, completionTokens: 3 } });
+        await sleep(45);
+        return {
+          ok: true, content: content, reasoning: '需要先看文件',
+          toolCalls: [{ id: 'call_smoke_1', name: 'get_goal', arguments: '{}' }],
+          finishReason: 'tool_calls', usage: { promptTokens: 12, completionTokens: 3 }
+        };
+      },
+      async listModels() {
+        listModelsCalls++;
+        return { ok: true, models: [{ id: 'fake-model' }, { id: 'fake-model-2' }] };
+      }
+    };
+  }
+
+  try {
+    var workspaceAgentsContent = '# Smoke rules\n';
+    var workspaceReads = 0;
+    var host = {
+      activeWorkspaceId: function () { return 'ws-smoke'; },
+      getWorkspace: function () { return { activeWorkspaceId: 'ws-smoke', workspaces: [{ id: 'ws-smoke', name: 'smoke' }] }; },
+      getServices: function () {
+        return {
+          tools: {},
+          workspace: {
+            listWorkspaces: async function () {
+              return [{ id: 'ws-smoke', name: 'smoke' }, { id: 'default', name: 'default' }];
+            },
+            stat: async function (ws, path) {
+              var p = path || '/';
+              if (p !== '/' && p !== '/src') {
+                var e = new Error('路径不存在: ' + p);
+                e.code = 'ENOENT';
+                throw e;
+              }
+              return { ws: ws, path: p, type: 'dir' };
+            },
+            list: async function (ws, path) {
+              if ((path || '/') === '/') return [{ type: 'dir', path: '/src', name: 'src' }];
+              return [];
+            },
+            read: async function (ws, path) {
+              workspaceReads++;
+              if (path === '/AGENTS.md' && typeof workspaceAgentsContent === 'string') {
+                return { ws: ws, path: path, content: workspaceAgentsContent, encoding: 'utf8', mime: 'text/markdown' };
+              }
+              if (path === '/docs/render-playbook.md') {
+                return { ws: ws, path: path, content: '# Smoke playbook\n\n## 6. 多架构边界速查\n', encoding: 'utf8', mime: 'text/markdown', updatedAt: '2026-12-27T12:00:00.000Z' };
+              }
+              var e = new Error('文件不存在: ' + path);
+              e.code = 'ENOENT';
+              throw e;
+            }
+          }
+        };
+      },
+      callTool: async function (id, args, ctx) {
+        return { ok: true, data: { mocked: true, tool: id }, content: [{ type: 'text', text: '文件内容：hello' }] };
+      },
+      registerNativeTool: function () { return {}; },
+      unregisterNativeTool: function () { return true; },
+      api: {
+        modal: function (opts) { modals.push(opts); return Promise.resolve(modalResult); },
+        toast: function (text, kind) { toasts.push([text, kind]); return true; }
+      }
+    };
+
+    var settings = AG.createSettingsStore({ backend: 'memory' });
+    await settings.open();
+    await settings.saveProviderConfig({
+      providerName: 'OpenAI兼容', baseUrl: 'https://example.test/v1', model: 'fake-model',
+      maxOutputTokens: 4096, contextWindow: 128000, supportsImages: true, temperature: null
+    });
+    await settings.setApiKey('provider', 'sk-initial-secret');
+    await settings.setApiKey('web', 'sk-web-secret');
+    var store = AG.createSessionStore({ backend: 'memory' });
+    await store.open();
+
+    var runtime = await AG.startAgent({
+      host: host, store: store, settings: settings, providerFactory: fakeFactory,
+      mountUI: true, registerNativeTools: false
+    });
+
+    var hostEl = document.getElementById('devtool-agent-root');
+    check('host exists', !!hostEl);
+    check('host z-index below devtool', hostEl && hostEl.style.zIndex === '2147482000', hostEl && hostEl.style.zIndex);
+    var shadow = hostEl.shadowRoot;
+    check('shadow root exists', !!shadow);
+    function q(sel) { return shadow.querySelector(sel); }
+    function qa(sel) { return Array.prototype.slice.call(shadow.querySelectorAll(sel)); }
+    function click(el) { if (!el) throw new Error('missing click target'); el.click(); }
+    function setVal(el, value) { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }
+    function btn(sel) { return q(sel); }
+    function visible(el) { return !!el && el.hidden !== true && el.getClientRects().length > 0; }
+    async function openControlsPanel() {
+      if (q('.ag-controls').hidden === false) return;
+      if (q('.ag-sub-details').hidden === true) click(q('[data-ag-action="toggle-sub-info"]'));
+      click(q('.ag-sub-control-btn'));
+      await waitFor(function () { return q('.ag-controls').hidden === false && q('.ag-controls .ag-session-control'); }, 3500, 'controls panel');
+      if (q('.ag-sub-details').hidden === false) click(q('[data-ag-action="toggle-sub-info"]'));
+    }
+    async function closeControlsPanel() {
+      if (q('.ag-controls').hidden === false) click(q('.ag-controls .ag-sheet-actions [data-ag-action="close-panel"]'));
+      await waitFor(function () { return q('.ag-controls').hidden === true; }, 1500, 'controls panel closed');
+    }
+
+    check('UI opens by default', q('.ag-app').hidden === false);
+    await waitFor(function () { return q('.ag-empty-title') && q('.ag-empty-title').textContent === '开始新的对话'; }, 2500, 'empty session guide');
+    check('empty guide has new session CTA', !!q('.ag-empty [data-ag-action="new-session"]'));
+    check('provider warning hidden when configured', q('.ag-warn').hidden === true);
+    check('header shows model/workspace', q('.ag-sub').textContent.indexOf('fake-model') >= 0 && q('.ag-sub').textContent.indexOf('ws-smoke') >= 0, q('.ag-sub').textContent);
+    check('developer chip visible by default in off state', !!q('.ag-dev-badge') && q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：关', q('.ag-dev-badge') && q('.ag-dev-badge').textContent);
+    check('initial usage N/A', q('.ag-sub').textContent.indexOf('输入 N/A') >= 0 && q('.ag-sub').textContent.indexOf('输出 N/A') >= 0);
+    await waitFor(function () {
+      return q('.ag-sub-summary') && q('.ag-sub-summary').textContent.indexOf('fake-model') >= 0 && q('.ag-sub-summary').textContent.indexOf('ws-smoke') >= 0;
+    }, 2500, 'info summary');
+    check('info bar collapsed by default', q('.ag-sub-details').hidden === true && q('[data-ag-action="toggle-sub-info"]').textContent === '信息' && q('[data-ag-action="toggle-sub-info"]').getAttribute('aria-expanded') === 'false', q('.ag-sub-summary').textContent);
+    check('collapsed summary shows full spaceId:/rootPath', q('.ag-sub-summary').textContent.indexOf('ws-smoke:/') >= 0, q('.ag-sub-summary').textContent);
+    check('layout: collapsed info bar fits width', q('.ag-sub').scrollWidth <= q('.ag-sub').clientWidth + 1, q('.ag-sub').scrollWidth + ' > ' + q('.ag-sub').clientWidth);
+    check('info summary shows compact fields', q('.ag-sub-summary').textContent.indexOf('Tok ') >= 0 && q('.ag-sub-summary').textContent.indexOf('上下文') >= 0, q('.ag-sub-summary').textContent);
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    check('info bar expands on toggle', q('.ag-sub-details').hidden === false && q('[data-ag-action="toggle-sub-info"]').textContent === '收起' && q('[data-ag-action="toggle-sub-info"]').getAttribute('aria-expanded') === 'true');
+    check('expanded info bar exposes session controls entry (not inside task panel)',
+      !!q('.ag-sub-details .ag-sub-control-btn') &&
+      q('.ag-sub-control-btn').getAttribute('data-ag-action') === 'open-session-control' &&
+      !q('.ag-tasks .ag-session-control'));
+    check('expanded info workspace clickable', q('.ag-sub-ws') && q('.ag-sub-ws').textContent.indexOf('ws-smoke') >= 0);
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    check('info bar collapses again', q('.ag-sub-details').hidden === true && q('[data-ag-action="toggle-sub-info"]').textContent === '信息');
+    check('empty landing shows brand and capability chips',
+      q('.ag-empty-brand-name') && q('.ag-empty-brand-name').textContent === 'Devtool Agent' &&
+      qa('.ag-empty-chip').length >= 3, q('.ag-empty-brand-name') && q('.ag-empty-brand-name').textContent);
+    check('no-session technical summary is folded into info (not shown on landing)',
+      q('.ag-sub').classList.contains('ag-sub-empty') &&
+      getComputedStyle(q('.ag-sub-summary')).display === 'none' &&
+      q('.ag-sub-summary').textContent.indexOf('Tok ') >= 0,
+      getComputedStyle(q('.ag-sub-summary')).display);
+    check('no-session top context/team rings are hidden (no fake ring)',
+      q('.ag-metric-row').hidden === true &&
+      !q('.ag-metric-row [data-ring="context"]') && !q('.ag-metric-row [data-ring="team"]') &&
+      !q('.ag-top [data-ring="context"]') && !q('.ag-top [data-ring="team"]'));
+    check('one visible settings entry before provider card; quickbar has no duplicate entries',
+      qa('[data-ag-action="open-settings"]').filter(visible).length === 1 &&
+      !q('.ag-quickbar [data-ag-action="open-settings"]') &&
+      !q('.ag-quickbar [data-ag-action="open-tasks"]') &&
+      !q('.ag-quickbar [data-ag-action="toggle-thinking"]'),
+      'settings=' + qa('[data-ag-action="open-settings"]').filter(visible).length);
+    check('tasks sheet scope is session-scoped', q('.ag-tasks .ag-scope-pill.session') &&
+      q('.ag-tasks .ag-scope-pill.session').textContent.indexOf('当前会话') >= 0,
+      q('.ag-tasks .ag-scope-pill.session') && q('.ag-tasks .ag-scope-pill.session').textContent);
+    // 无会话任务面板空态：直接给新建/返回动作
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && q('.ag-task-empty'); }, 2000, 'empty tasks panel');
+    check('empty tasks panel offers new-session and back actions',
+      !!q('.ag-task-empty [data-ag-action="new-session"]') &&
+      !!q('.ag-task-empty [data-ag-action="close-panel"]') &&
+      q('.ag-task-empty').textContent.indexOf('还没有选择会话') >= 0,
+      q('.ag-task-empty').textContent);
+    click(q('.ag-task-empty [data-ag-action="close-panel"]'));
+    check('empty tasks panel back action closes panel', q('.ag-tasks').hidden === true);
+
+    // 1. 新建会话
+    click(q('.ag-empty [data-ag-action="new-session"]'));
+    await waitFor(function () { return !!localStorage.getItem('devtool-agent.ui.activeSession') && q('.ag-composer').hidden === false && q('.ag-empty-title') && q('.ag-empty-title').textContent === '还没有消息'; }, 3000, 'new session ready');
+    var firstId = localStorage.getItem('devtool-agent.ui.activeSession');
+    check('new session created and stored', !!firstId, firstId);
+    check('composer visible', q('.ag-composer').hidden === false);
+    check('header title default', q('.ag-title-text').textContent === '新会话', q('.ag-title-text').textContent);
+    check('session title is a switch-session button with caret',
+      q('.ag-title') && q('.ag-title').tagName === 'BUTTON' &&
+      q('.ag-title').getAttribute('data-ag-action') === 'open-sessions' &&
+      q('.ag-title').getAttribute('aria-label') === '切换会话' &&
+      q('.ag-title-caret') && q('.ag-title-caret').textContent === '▾',
+      q('.ag-title') && q('.ag-title').outerHTML.slice(0, 160));
+    check('info bar resets collapsed on session switch', q('.ag-sub-details').hidden === true && q('[data-ag-action="toggle-sub-info"]').textContent === '信息');
+    check('quickbar only keeps session-level actions', !!q('.ag-quickbar [data-ag-action="attach-files"]') &&
+      !!q('.ag-quickbar [data-ag-action="new-session"]') &&
+      !!q('.ag-quickbar [data-ag-action="open-usage"]') &&
+      !!q('.ag-quickbar [data-ag-action="context-compact"]') &&
+      !q('.ag-quickbar [data-ag-action="open-settings"]') &&
+      !q('.ag-quickbar [data-ag-action="open-tasks"]'), q('.ag-quickbar').textContent);
+    check('quickbar order is file, new, usage, thinking, compact', (function () {
+      var order = Array.prototype.map.call(q('.ag-quickbar').children, function (node) {
+        if (node.classList && node.classList.contains('ag-thinking')) return 'thinking';
+        return node.getAttribute ? node.getAttribute('data-ag-action') : '';
+      }).filter(function (action) { return action; });
+      var expected = ['attach-files', 'new-session', 'open-usage', 'thinking', 'context-compact'];
+      return order.length === expected.length && expected.every(function (action, i) { return order[i] === action; });
+    })(), q('.ag-quickbar').textContent);
+    check('empty session hides duplicate top-bar workspace button', q('.ag-sub-ws-btn').hidden === true);
+
+    // 空会话/首条消息前：显示当前工作区（完整 spaceId:/rootPath）并提供“切换工作区”入口
+    await waitFor(function () {
+      return q('.ag-empty-workspace') && q('.ag-empty-workspace').textContent.indexOf('ws-smoke:/') >= 0 && q('.ag-empty-workspace [data-ag-action="open-workspace-panel"]');
+    }, 3000, 'empty session workspace entry');
+    check('empty session shows current workspace before first message', q('.ag-empty-workspace').textContent.indexOf('当前工作区：') >= 0 && q('.ag-empty-workspace').textContent.indexOf('ws-smoke:/') >= 0, q('.ag-empty-workspace').textContent);
+    check('empty session offers switch workspace entry', q('.ag-empty-workspace [data-ag-action="open-workspace-panel"]').textContent.indexOf('切换工作区') >= 0);
+    check('top info stays single-line and empty session leaves workspace switch to empty card',
+      getComputedStyle(q('.ag-sub-summary')).whiteSpace === 'nowrap' &&
+      q('.ag-sub-summary-ws-hidden') && getComputedStyle(q('.ag-sub-summary-ws-hidden')).display === 'none' &&
+      q('.ag-sub-ws-btn').hidden === true &&
+      !!q('.ag-empty-workspace [data-ag-action="open-workspace-panel"]'),
+      getComputedStyle(q('.ag-sub-summary-ws-hidden') || q('.ag-sub-summary')).display);
+    var emptyWsRect = q('.ag-empty-workspace').getBoundingClientRect();
+    check('layout: empty workspace entry fits narrow viewport', emptyWsRect.left >= -0.5 && emptyWsRect.right <= window.innerWidth + 0.5 && q('.ag-empty-workspace').scrollWidth <= q('.ag-empty-workspace').clientWidth + 1, JSON.stringify({ left: emptyWsRect.left, right: emptyWsRect.right, vw: window.innerWidth, sw: q('.ag-empty-workspace').scrollWidth, cw: q('.ag-empty-workspace').clientWidth }));
+    click(q('.ag-empty-workspace [data-ag-action="open-workspace-panel"]'));
+    await waitFor(function () {
+      return q('.ag-workspace').hidden === false && q('.ag-workspace .ag-ws-current') &&
+        q('.ag-workspace .ag-ws-current').textContent.indexOf('ws-smoke') >= 0;
+    }, 3000, 'workspace panel from empty entry');
+    check('empty workspace entry opens workspace panel', q('.ag-workspace').hidden === false);
+    click(q('.ag-workspace .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('workspace panel closes from empty entry', q('.ag-workspace').hidden === true);
+
+    // 顶部信息条展开后仍可点工作区打开会话工作区面板
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    click(q('.ag-sub-ws'));
+    await waitFor(function () {
+      return q('.ag-workspace').hidden === false && q('.ag-workspace .ag-ws-current') &&
+        q('.ag-workspace .ag-ws-current').textContent.indexOf('ws-smoke') >= 0 && qa('.ag-workspace .ag-ws-row').length >= 1;
+    }, 3000, 'workspace panel');
+    check('workspace panel opens from info bar', q('.ag-workspace').hidden === false && q('.ag-workspace').textContent.indexOf('src') >= 0, q('.ag-workspace').textContent);
+    click(q('.ag-workspace .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('workspace panel closes', q('.ag-workspace').hidden === true);
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    check('info bar collapsed after workspace panel', q('.ag-sub-details').hidden === true);
+
+    // 2. 发送第一条，流式 + 工具调用 + 最终回复
+    var input = q('.ag-composer .ag-input');
+    // 输入区更紧凑；自动扩展但最大约 120px
+    setVal(input, Array(14).fill('输入区自动扩展测试行').join('\n'));
+    var grownH = parseFloat(input.style.height || '0');
+    check('composer auto-grows but caps at 120px', grownH > 0 && grownH <= 120 && getComputedStyle(input).maxHeight === '120px', 'h=' + input.style.height + ' max=' + getComputedStyle(input).maxHeight);
+    check('composer stays compact', parseFloat(getComputedStyle(q('.ag-below')).paddingTop) <= 6 && parseFloat(getComputedStyle(q('.ag-composer')).rowGap) <= 5 && parseFloat(getComputedStyle(q('[data-ag-action="composer-primary"]')).minHeight) <= 36, 'padding=' + getComputedStyle(q('.ag-below')).paddingTop + ' gap=' + getComputedStyle(q('.ag-composer')).rowGap + ' btn=' + getComputedStyle(q('[data-ag-action="composer-primary"]')).minHeight);
+    setVal(input, '');
+    check('composer returns after clear', parseFloat(input.style.height || '0') <= 120, input.style.height);
+    setVal(input, '请读取文件');
+    check('send enabled with text', q('[data-ag-action="composer-primary"]').disabled === false);
+    click(q('[data-ag-action="composer-primary"]'));
+    check('optimistic clear', input.value === '', input.value);
+    await waitFor(function () {
+      var st = q('.ag-stream-text');
+      return !!(st && st.hidden === false && st.textContent.indexOf('先读取文件') >= 0);
+    }, 2000, 'streaming text visible');
+    check('streaming text shown', q('.ag-stream-text').textContent.indexOf('先读取文件') >= 0);
+    await waitFor(function () {
+      return q('.ag-md strong') && q('.ag-md strong').textContent === 'ok';
+    }, 4000, 'first run finished');
+    check('no XSS img/script', shadow.querySelector('img') === null && shadow.querySelector('script') === null && window.__xss === undefined);
+    check('markdown code block rendered', qa('.ag-code').length === 1 && q('.ag-code code').textContent.indexOf('console.log(1)') >= 0);
+    check('code copy button exists', !!q('.ag-code [data-ag-action="copy-code"]'));
+    var toolCards = qa('.ag-tool');
+    check('one tool card', toolCards.length === 1, toolCards.length);
+    check('tool card default collapsed', toolCards[0] && toolCards[0].open === false);
+    check('tool card success state', toolCards[0] && toolCards[0].querySelector('.ag-tool-state').textContent.indexOf('成功') >= 0, toolCards[0] && toolCards[0].querySelector('.ag-tool-state').textContent);
+    check('tool result content present', toolCards[0] && toolCards[0].textContent.indexOf('文件内容：hello') >= 0);
+    check('reasoning collapsed', qa('.ag-think').length >= 1 && qa('.ag-think').every(function (d) { return !d.open; }), qa('.ag-think').length);
+    check('usage header updated', q('.ag-sub').textContent.indexOf('输入 32') >= 0 && q('.ag-sub').textContent.indexOf('输出 7') >= 0, q('.ag-sub').textContent);
+    await waitFor(function () { return q('.ag-metric-row [data-ring="context"]'); }, 4000, 'top context ring');
+    var ctxMeterBtn = q('.ag-metric-row [data-ag-action="open-context-usage"]');
+    check('top bar shows context ring with percent and usage detail',
+      !!ctxMeterBtn && !!ctxMeterBtn.querySelector('.ag-ring[data-ring="context"]') &&
+      ctxMeterBtn.querySelector('.ag-top-meter-value').textContent.indexOf('%') >= 0 &&
+      ctxMeterBtn.title.indexOf('上下文占用') >= 0 &&
+      ctxMeterBtn.title.indexOf('根会话') >= 0 &&
+      /\d+%/.test(ctxMeterBtn.title),
+      ctxMeterBtn && ctxMeterBtn.title);
+    check('context and token-budget are distinct rings/labels',
+      ctxMeterBtn && ctxMeterBtn.title.indexOf('预算') < 0 &&
+      !q('.ag-metric-row [data-ring="team"]') &&
+      q('.ag-sub-summary-tech') && q('.ag-sub-summary-tech').textContent.indexOf('上下文') >= 0,
+      ctxMeterBtn && ctxMeterBtn.title);
+    check('Tok/context details stay folded out of the visible collapsed summary',
+      getComputedStyle(q('.ag-sub-summary-tech')).display === 'none' &&
+      q('.ag-sub-summary').textContent.indexOf('Tok ') >= 0 &&
+      q('.ag-sub-summary').textContent.indexOf('上下文') >= 0,
+      getComputedStyle(q('.ag-sub-summary-tech')).display);
+    check('context ring lives in its own row below the top bar, not inside titleWrap/top actions',
+      !q('.ag-top [data-ring="context"]') &&
+      !q('.ag-top [data-ring="team"]') &&
+      !q('.ag-title-wrap .ag-top-meters') &&
+      q('.ag-metric-row').hidden === false &&
+      !!q('.ag-metric-row .ag-top-meters'),
+      q('.ag-metric-row') && q('.ag-metric-row').textContent);
+    var topBarRect = q('.ag-top').getBoundingClientRect();
+    var metricRowRect = q('.ag-metric-row').getBoundingClientRect();
+    check('layout: metric row sits below the top bar and top bar stays single-line',
+      metricRowRect.top >= topBarRect.bottom - 1 &&
+      metricRowRect.bottom <= q('.ag-sub').getBoundingClientRect().top + 1 &&
+      q('.ag-top').scrollWidth <= q('.ag-top').clientWidth + 1 &&
+      q('.ag-metric-row').scrollWidth <= q('.ag-metric-row').clientWidth + 1,
+      'top=' + JSON.stringify({top: topBarRect.top, bottom: topBarRect.bottom}) +
+        ' metric=' + JSON.stringify({top: metricRowRect.top, bottom: metricRowRect.bottom}));
+    click(ctxMeterBtn);
+    await waitFor(function () {
+      return q('.ag-usage').hidden === false && q('.ag-usage .ag-compact-section') &&
+        q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+    }, 3000, 'context ring opens usage panel with compact control');
+    check('context ring opens usage panel with same-session compact button',
+      q('.ag-usage .ag-compact-section .ag-field-hint').textContent.indexOf('根会话') >= 0 &&
+      q('.ag-usage .ag-compact-section').textContent.indexOf('仅影响当前会话') >= 0 &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').textContent === '压缩上下文' &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').disabled === false &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').classList.contains('primary'),
+      q('.ag-usage .ag-compact-section').textContent);
+    click(q('.ag-usage .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('usage panel closes after context ring entry', q('.ag-usage').hidden === true);
+    check('session with messages exposes visible switch-workspace button',
+      q('.ag-sub-ws-btn') && q('.ag-sub-ws-btn').hidden === false &&
+      q('.ag-sub-ws-btn').textContent.indexOf('更换工作区') >= 0 &&
+      q('.ag-sub-ws-btn').getAttribute('aria-label').indexOf('仅影响当前会话') >= 0,
+      q('.ag-sub-ws-btn') && q('.ag-sub-ws-btn').textContent);
+    var subSummaryRect = q('.ag-sub-summary').getBoundingClientRect();
+    var subWsBtnRect = q('.ag-sub-ws-btn').getBoundingClientRect();
+    var subToggleRect = q('[data-ag-action="toggle-sub-info"]').getBoundingClientRect();
+    check('top info with messages stays a single line: model/workspace + switch + info',
+      getComputedStyle(q('.ag-sub-summary')).whiteSpace === 'nowrap' &&
+      subSummaryRect.height <= 24 &&
+      Math.abs((subSummaryRect.top + subSummaryRect.bottom) / 2 - (subWsBtnRect.top + subWsBtnRect.bottom) / 2) <= 6 &&
+      Math.abs((subSummaryRect.top + subSummaryRect.bottom) / 2 - (subToggleRect.top + subToggleRect.bottom) / 2) <= 6 &&
+      q('.ag-sub').scrollWidth <= q('.ag-sub').clientWidth + 1,
+      JSON.stringify({ summary: [subSummaryRect.top, subSummaryRect.bottom], ws: [subWsBtnRect.top, subWsBtnRect.bottom], info: [subToggleRect.top, subToggleRect.bottom] }));
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '发送'; }, 1000, 'idle after run');
+    check('send disabled when empty', q('[data-ag-action="composer-primary"]').disabled === true);
+
+    // 2.5.2 思考模式：自绘 pill + 自定义菜单（不走系统 select/popup）；2.5.3 与快捷栏同一行
+    check('composer quickbar contains custom thinking pill with current mode and global scope',
+      q('.ag-quickbar .ag-thinking') &&
+      q('.ag-quickbar').contains(q('.ag-thinking-btn')) &&
+      q('.ag-thinking-btn .ag-thinking-btn-label').textContent === '思考：自动' &&
+      q('.ag-thinking-btn .ag-thinking-scope').textContent === '全局' &&
+      q('.ag-thinking-btn').getAttribute('aria-haspopup') === 'listbox' &&
+      q('.ag-thinking-btn').getAttribute('aria-expanded') === 'false' &&
+      q('.ag-thinking-menu').hidden === true,
+      q('.ag-thinking-btn').textContent);
+    var quickRowRect = q('.ag-quickbar').getBoundingClientRect();
+    var quickAttachRect = q('.ag-quickbar [data-ag-action="attach-files"]').getBoundingClientRect();
+    var quickCompactRect = q('.ag-quickbar [data-ag-action="context-compact"]').getBoundingClientRect();
+    var quickThinkRect = q('.ag-quickbar .ag-thinking-btn').getBoundingClientRect();
+    check('thinking and compact buttons share the quickbar row with file/new/usage',
+      !q('.ag-thinking-bar') &&
+      qa('.ag-quickbar > .ag-quick-btn').length >= 4 &&
+      quickAttachRect.top >= quickRowRect.top - 1 && quickAttachRect.bottom <= quickRowRect.bottom + 1 &&
+      quickCompactRect.top >= quickRowRect.top - 1 && quickCompactRect.bottom <= quickRowRect.bottom + 1 &&
+      quickThinkRect.top >= quickRowRect.top - 1 && quickThinkRect.bottom <= quickRowRect.bottom + 1 &&
+      Math.min(quickAttachRect.bottom, quickThinkRect.bottom) - Math.max(quickAttachRect.top, quickThinkRect.top) > 10,
+      JSON.stringify({ row: [quickRowRect.top, quickRowRect.bottom], attach: [quickAttachRect.top, quickAttachRect.bottom], compact: [quickCompactRect.top, quickCompactRect.bottom], think: [quickThinkRect.top, quickThinkRect.bottom] }));
+    click(q('.ag-thinking-btn'));
+    check('thinking menu opens with five modes',
+      q('.ag-thinking-menu').hidden === false &&
+      qa('.ag-thinking-option').length === 5 &&
+      q('.ag-thinking-btn').getAttribute('aria-expanded') === 'true' &&
+      q('.ag-thinking-menu').getAttribute('role') === 'listbox' &&
+      q('.ag-thinking-option[data-mode="auto"]').getAttribute('aria-selected') === 'true',
+      q('.ag-thinking-menu').textContent);
+    var thinkMenuRect = q('.ag-thinking-menu').getBoundingClientRect();
+    check('layout: thinking menu fits narrow viewport',
+      thinkMenuRect.left >= -0.5 && thinkMenuRect.right <= window.innerWidth + 0.5 &&
+      thinkMenuRect.top >= -0.5 && thinkMenuRect.bottom <= window.innerHeight + 0.5,
+      JSON.stringify({ left: thinkMenuRect.left, right: thinkMenuRect.right, top: thinkMenuRect.top, bottom: thinkMenuRect.bottom, vw: window.innerWidth, vh: window.innerHeight }));
+    click(q('.ag-thinking-option[data-mode="high"]'));
+    await waitFor(async function () {
+      return q('.ag-thinking-btn .ag-thinking-btn-label').textContent === '思考：高' &&
+        (await runtime.getSettingsSnapshot()).provider.reasoningMode === 'high';
+    }, 3000, 'thinking mode saved high');
+    check('thinking option saves via setReasoningMode and closes menu',
+      q('.ag-thinking-menu').hidden === true &&
+      q('.ag-thinking-btn').getAttribute('aria-expanded') === 'false' &&
+      q('.ag-thinking-option[data-mode="high"]').getAttribute('aria-selected') === 'true',
+      q('.ag-thinking-btn').textContent);
+    click(q('.ag-thinking-btn'));
+    q('.ag-thinking-btn').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+    check('Escape closes thinking menu without closing UI', q('.ag-thinking-menu').hidden === true && q('.ag-app').hidden === false);
+    click(q('.ag-thinking-btn'));
+    // 标题本身现在是“切换会话”按钮，这里用信息条摘要作为中性外部点击。
+    click(q('.ag-sub-summary'));
+    check('clicking outside closes thinking menu', q('.ag-thinking-menu').hidden === true && q('.ag-app').hidden === false);
+    click(q('.ag-thinking-btn'));
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+    check('clicking outside the Agent surface (document pointerdown) closes thinking menu',
+      q('.ag-thinking-menu').hidden === true && q('.ag-app').hidden === false);
+    var origSaveProviderConfig = runtime.saveProviderConfig;
+    var thinkFailReject = null;
+    runtime.saveProviderConfig = function () {
+      return new Promise(function (resolve, reject) { thinkFailReject = reject; });
+    };
+    click(q('.ag-thinking-btn'));
+    click(q('.ag-thinking-option[data-mode="off"]'));
+    await waitFor(function () { return q('.ag-thinking-btn').disabled === true; }, 1500, 'thinking busy disabled');
+    check('thinking quick control disables while saving', q('.ag-thinking-btn').disabled === true && q('.ag-thinking-btn').getAttribute('aria-expanded') === 'false');
+    thinkFailReject(new Error('mock think save failed'));
+    await waitFor(function () {
+      return q('.ag-thinking-btn').disabled === false &&
+        toasts.some(function (t) { return String(t[0]).indexOf('切换思考模式失败') >= 0 && String(t[0]).indexOf('mock think save failed') >= 0; });
+    }, 2500, 'thinking save error');
+    check('thinking save error notifies and keeps previous mode',
+      q('.ag-thinking-btn .ag-thinking-btn-label').textContent === '思考：高' &&
+      q('.ag-thinking-menu').hidden === true,
+      q('.ag-thinking-btn').textContent);
+    runtime.saveProviderConfig = origSaveProviderConfig;
+    click(q('.ag-thinking-btn'));
+    click(q('.ag-thinking-option[data-mode="auto"]'));
+    await waitFor(async function () {
+      return q('.ag-thinking-btn .ag-thinking-btn-label').textContent === '思考：自动' &&
+        (await runtime.getSettingsSnapshot()).provider.reasoningMode === 'auto';
+    }, 3000, 'thinking mode back to auto');
+
+    // 3. 运行中队列 + 停止
+    setVal(input, '长任务测试');
+    click(q('[data-ag-action="composer-primary"]'));
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '停止'; }, 1500, 'running state');
+    check('bottom quickbar compact shortcut disables while current session is running',
+      q('.ag-quickbar [data-ag-action="context-compact"]').disabled === true &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('当前会话正在运行') >= 0,
+      q('.ag-quickbar [data-ag-action="context-compact"]').title);
+    setVal(input, '排队消息');
+    await sleep(20);
+    check('queue button visible while running with text', q('[data-ag-action="queue"]').hidden === false);
+    click(q('[data-ag-action="queue"]'));
+    await waitFor(function () { return q('.ag-queue').hidden === false && q('.ag-queue').textContent.indexOf('排队消息') >= 0; }, 1500, 'queue item visible');
+    check('queue displayed', q('.ag-queue-text') && q('.ag-queue-text').textContent === '排队消息');
+    click(q('.ag-queue [data-ag-action="queue-remove"]'));
+    await waitFor(function () { return q('.ag-queue').hidden === true; }, 1000, 'queue removed');
+    check('queued item removed', q('.ag-queue').hidden === true);
+    click(q('[data-ag-action="composer-primary"]'));
+    await waitFor(function () {
+      return q('.ag-banner') && q('.ag-banner').hidden === false && q('.ag-banner').textContent.indexOf('已停止') >= 0;
+    }, 2500, 'cancelled banner');
+    check('cancelled shown as stopped, not failed', q('.ag-banner').textContent.indexOf('已停止') >= 0 && q('.ag-banner').textContent.indexOf('失败') < 0, q('.ag-banner').textContent);
+    check('stop did not remove partial history', qa('.ag-msg').length >= 3, qa('.ag-msg').length);
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '发送'; }, 1000, 'idle after cancel');
+    check('bottom quickbar compact shortcut returns enabled when idle and provider ready',
+      q('.ag-quickbar [data-ag-action="context-compact"]').disabled === false &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('根会话') >= 0);
+
+    // 4. 任务面板（追加投影事件）
+    var activeId = localStorage.getItem('devtool-agent.ui.activeSession');
+    await store.appendEvent(activeId, { type: 'goal.updated', data: { goal: { goal_id: 'g_smoke', objective: '测试目标：完成 UI', status: 'active', revision: 2, rounds: 1, max_goal_rounds: 5, blocked_reason: null } } });
+    await store.appendEvent(activeId, { type: 'todo.updated', data: { todos: [{ id: 't1', content: '写代码', status: 'completed' }, { id: 't2', content: '写测试', status: 'in_progress' }, { id: 't3', content: '发布', status: 'pending' }] } });
+    serviceEvent(activeId);
+    function serviceEvent(sid) {
+      try { runtime.service.emit('session:event', { sessionId: sid, event: { type: 'goal.updated' } }); } catch (_e) {}
+    }
+    await waitFor(function () { return q('.ag-top-actions .ag-badge').textContent === '3'; }, 2000, 'tasks badge');
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && q('.ag-tasks').textContent.indexOf('测试目标：完成 UI') >= 0; }, 2000, 'tasks panel');
+    check('tasks panel has no session-control tab or non-task controls',
+      !q('.ag-tasks .ag-tabs') &&
+      !q('.ag-tasks .ag-session-control') &&
+      !q('.ag-tasks [data-ag-action="context-compact"]') &&
+      !q('.ag-tasks [data-ag-action="developer-mode-toggle"]') &&
+      !q('.ag-tasks [data-ag-action="session-instructions-refresh"]') &&
+      !q('.ag-tasks [data-ag-action="draft-agents"]') &&
+      q('.ag-tasks').textContent.indexOf('AGENTS.md') < 0 &&
+      q('.ag-tasks').textContent.indexOf('开发者模式') < 0 &&
+      q('.ag-tasks').textContent.indexOf('手动压缩') < 0,
+      q('.ag-tasks').textContent.slice(0, 300));
+    check('tasks panel header labels current-session scope', !!q('.ag-tasks .ag-scope-pill.session') &&
+      q('.ag-tasks .ag-scope-pill.session').textContent.indexOf('当前会话') >= 0 &&
+      !!q('.ag-tasks .ag-task-card'), q('.ag-tasks .ag-scope-pill.session') && q('.ag-tasks .ag-scope-pill.session').textContent);
+    check('tasks goal rendered', q('.ag-tasks').textContent.indexOf('测试目标：完成 UI') >= 0 && q('.ag-tasks').textContent.indexOf('revision 2') >= 0 && q('.ag-tasks').textContent.indexOf('轮次 1 / 5') >= 0);
+    check('tasks todo rendered', q('.ag-tasks').textContent.indexOf('写代码') >= 0 && q('.ag-tasks').textContent.indexOf('1 / 3 已完成') >= 0 && q('.ag-tasks').textContent.indexOf('进行中') >= 0);
+    check('team mode off by default', q('.ag-team-board').textContent.indexOf('未开启') >= 0 && q('.ag-team-board').textContent.indexOf('团队模式未开启') >= 0, q('.ag-team-board').textContent);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board').textContent.indexOf('已开启') >= 0; }, 2500, 'team mode on');
+    check('team mode toggled on', q('.ag-team-board').textContent.indexOf('共享任务板为空') >= 0, q('.ag-team-board').textContent);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board').textContent.indexOf('未开启') >= 0; }, 2500, 'team mode off');
+    check('team mode toggled off', q('.ag-team-board').textContent.indexOf('团队模式未开启') >= 0, q('.ag-team-board').textContent);
+    check('tasks footer mentions teammate chat', q('.ag-tasks').textContent.indexOf('队友卡片“对话”') >= 0 && q('.ag-tasks').textContent.indexOf('不提供用户直接与子代理对话') < 0, q('.ag-tasks').textContent.slice(-260));
+    // Team 模式运行中切换：明确“下一轮生效”，不误导当前 run 已生效
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('tasks panel closed before team running check', q('.ag-tasks').hidden === true);
+    setVal(input, '长任务测试');
+    click(q('[data-ag-action="composer-primary"]'));
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '停止'; }, 2000, 'running for team check');
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('切换下一轮生效') >= 0; }, 2500, 'team running hint');
+    check('team board marks next-round effect while running', q('.ag-team-board').textContent.indexOf('下一轮生效') >= 0 && q('.ag-team-board').textContent.indexOf('当前轮次仍使用本轮开始时的设置') >= 0, q('.ag-team-board').textContent);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('已开启') >= 0; }, 2500, 'team on while running');
+    check('team toggle while running says next round', q('.ag-team-board').textContent.indexOf('下一轮生效') >= 0 && toasts.some(function (t) { return String(t[0]).indexOf('下一轮生效') >= 0; }), JSON.stringify(toasts.slice(-4)));
+    click(q('[data-ag-action="composer-primary"]'));
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '发送'; }, 3000, 'stop long run for team check');
+    await waitFor(function () { return q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('下一轮生效') < 0; }, 3000, 'team hint clears after run');
+    check('team next-round hint hides when idle', q('.ag-team-board').textContent.indexOf('下一轮生效') < 0, q('.ag-team-board').textContent);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('未开启') >= 0; }, 2500, 'team off after running check');
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('tasks panel closed after team check', q('.ag-tasks').hidden === true);
+    // 2.5.3 会话控制移出任务板：信息条展开后进入独立控制面板
+    await openControlsPanel();
+    await waitFor(function () {
+      return q('.ag-controls .ag-session-control') &&
+        q('.ag-controls .ag-session-control').textContent.indexOf('工作区 /AGENTS.md：已存在') >= 0;
+    }, 3000, 'controls panel ready');
+    check('session controls moved out of task panel into controls panel',
+      !!q('.ag-controls [data-ag-action="developer-mode-toggle"]') &&
+      !!q('.ag-controls [data-ag-action="session-instructions-refresh"]') &&
+      !!q('.ag-controls [data-ag-action="draft-agents"]') &&
+      !q('.ag-controls [data-ag-action="context-compact"]') &&
+      !q('.ag-controls [data-ag-action="team-mode-toggle"]') &&
+      q('.ag-tasks .ag-session-control') === null);
+    check('session control keeps developer mode in session-level area (no global/page card)',
+      !!q('.ag-controls .ag-session-control .ag-scope-banner.session') &&
+      q('.ag-controls .ag-session-control .ag-scope-banner.session').textContent.indexOf('会话级') >= 0 &&
+      !!q('.ag-controls .ag-session-control .ag-session-block [data-ag-action="developer-mode-toggle"]') &&
+      q('.ag-controls .ag-session-control').textContent.indexOf('开发者模式（当前会话）') >= 0 &&
+      !q('.ag-controls .ag-session-control .ag-scope-card.global') &&
+      !q('.ag-controls .ag-session-control .ag-scope-banner.global'),
+      q('.ag-controls .ag-session-control').textContent.slice(0, 120));
+    check('session control has no workspace switch auth UI', !q('.ag-controls [data-ag-action="workspace-switch-toggle"]') && ['工作区切换授权', '允许切换工作区', '撤销工作区切换授权', 'workspace_select', '下一次请求包含'].every(function (w) { return q('.ag-controls .ag-session-control').textContent.indexOf(w) < 0; }), q('.ag-controls .ag-session-control').textContent);
+    check('session control shows agents source/status', q('.ag-controls .ag-session-control').textContent.indexOf('当前工作区：ws-smoke:/（/AGENTS.md）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('工作区 /AGENTS.md：已存在') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('项目指令：仅工作区 /AGENTS.md') >= 0, q('.ag-controls .ag-session-control').textContent);
+    check('session control shows context/compaction status', q('.ag-controls .ag-session-control').textContent.indexOf('手动压缩（当前会话）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('上下文：') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('尚无压缩记录') >= 0);
+    check('developer mode is session-scoped in session controls', q('.ag-controls .ag-session-control').textContent.indexOf('开发者模式（当前会话）') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('当前会话的开发者模式未开启') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('不是全局/当前页面开关') >= 0, q('.ag-controls .ag-session-control').textContent);
+    check('bottom quickbar compact shortcut enabled when idle and provider ready',
+      q('.ag-quickbar [data-ag-action="context-compact"]').disabled === false &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').textContent === '压缩上下文' &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('根会话') >= 0,
+      q('.ag-quickbar [data-ag-action="context-compact"]').title);
+    // 刷新当前会话 AGENTS 状态：模拟工作区文件移除/恢复
+    workspaceAgentsContent = null;
+    click(q('.ag-controls [data-ag-action="session-instructions-refresh"]'));
+    await waitFor(function () {
+      return q('.ag-controls .ag-session-control') && q('.ag-controls .ag-session-control').textContent.indexOf('工作区 /AGENTS.md：未找到') >= 0 &&
+        q('.ag-controls .ag-session-control .ag-settings-msg') && q('.ag-controls .ag-session-control .ag-settings-msg').textContent.indexOf('已刷新') >= 0;
+    }, 3000, 'agents refresh missing');
+    check('agents refresh reflects removed file', q('.ag-controls .ag-session-control').textContent.indexOf('项目指令：当前无') >= 0, q('.ag-controls .ag-session-control').textContent);
+    workspaceAgentsContent = '# Smoke rules\n';
+    click(q('.ag-controls [data-ag-action="session-instructions-refresh"]'));
+    await waitFor(function () { return q('.ag-controls .ag-session-control') && q('.ag-controls .ag-session-control').textContent.indexOf('工作区 /AGENTS.md：已存在') >= 0; }, 3000, 'agents refresh restored');
+    check('agents refresh shows visible feedback', q('.ag-controls .ag-session-control .ag-settings-msg') && q('.ag-controls .ag-session-control .ag-settings-msg').textContent.indexOf('已刷新') >= 0, q('.ag-controls .ag-session-control .ag-settings-msg') && q('.ag-controls .ag-session-control .ag-settings-msg').textContent);
+    // 手动压缩：进行中/成功/失败反馈（临时替换运行时接口，避免真实摘要模型请求）
+    var origCompact = runtime.compactContext;
+    var compactResolve = null;
+    runtime.compactContext = function () { return new Promise(function (resolve) { compactResolve = resolve; }); };
+    click(q('.ag-quickbar [data-ag-action="context-compact"]'));
+    await waitFor(function () { return q('.ag-quickbar [data-ag-action="context-compact"]').textContent === '再点一次压缩'; }, 1500, 'compact first click arms');
+    check('bottom compact shortcut requires a second click (first click does not call compact)',
+      compactResolve === null &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('再点一次确认') >= 0,
+      q('.ag-quickbar [data-ag-action="context-compact"]').title);
+    click(q('.ag-quickbar [data-ag-action="context-compact"]'));
+    await waitFor(function () {
+      var btn = q('.ag-quickbar [data-ag-action="context-compact"]');
+      var msg = q('.ag-controls .ag-session-control .ag-settings-msg');
+      return btn && btn.textContent === '压缩中…' && btn.disabled === true && msg && msg.textContent.indexOf('正在压缩') >= 0;
+    }, 2000, 'compact in progress');
+    check('compact shows in-progress state in bottom shortcut and controls',
+      q('.ag-quickbar [data-ag-action="context-compact"]').textContent === '压缩中…' &&
+      q('.ag-controls .ag-session-control .ag-settings-msg').textContent.indexOf('正在压缩') >= 0 &&
+      q('.ag-controls .ag-session-control').textContent.indexOf('正在压缩上下文') >= 0);
+    compactResolve({ compacted: true, savedTokens: 1234 });
+    await waitFor(function () {
+      var btn = q('.ag-quickbar [data-ag-action="context-compact"]');
+      var msg = q('.ag-controls .ag-session-control .ag-settings-msg');
+      return btn && btn.textContent === '压缩上下文' && btn.disabled === false && msg && msg.textContent.indexOf('上下文已压缩') >= 0;
+    }, 3000, 'compact success');
+    check('compact success feedback visible', q('.ag-controls .ag-session-control .ag-settings-msg.ok') && q('.ag-controls .ag-session-control .ag-settings-msg.ok').textContent.indexOf('1,234') >= 0, q('.ag-controls .ag-session-control .ag-settings-msg').textContent);
+    runtime.compactContext = async function () { var e = new Error('mock compact failure'); e.code = 'EIO'; throw e; };
+    click(q('.ag-quickbar [data-ag-action="context-compact"]'));
+    await waitFor(function () { return q('.ag-quickbar [data-ag-action="context-compact"]').textContent === '再点一次压缩'; }, 1500, 'compact failure first click arms');
+    click(q('.ag-quickbar [data-ag-action="context-compact"]'));
+    await waitFor(function () { return q('.ag-controls .ag-session-control .ag-settings-msg.error') && q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent.indexOf('压缩失败') >= 0; }, 3000, 'compact failure');
+    check('compact failure feedback visible', q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent.indexOf('mock compact failure') >= 0, q('.ag-controls .ag-session-control .ag-settings-msg.error').textContent);
+    runtime.compactContext = origCompact;
+    check('session control only points users to workspace entry', q('.ag-controls .ag-session-control').textContent.indexOf('由用户展开顶部信息条后点“工作区”操作') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('Agent 不能切换工作区') >= 0, q('.ag-controls .ag-session-control').textContent);
+
+    // 2.5.2 圆环/用量面板内压缩：与任务面板压缩复用同一接口和反馈
+    await closeControlsPanel();
+    var origUsageCompact = runtime.compactContext;
+    var usageCompactResolve = null;
+    runtime.compactContext = function () {
+      return new Promise(function (resolve) { usageCompactResolve = resolve; });
+    };
+    click(q('.ag-quickbar [data-ag-action="open-usage"]'));
+    await waitFor(function () {
+      return q('.ag-usage').hidden === false && q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+    }, 3000, 'usage panel compact from ring');
+    check('usage panel compact button is session-scoped root and enabled when idle',
+      q('.ag-usage .ag-compact-section').textContent.indexOf('根会话') >= 0 &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').disabled === false &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').classList.contains('primary'),
+      q('.ag-usage .ag-compact-section').textContent);
+    click(q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]'));
+    await waitFor(function () {
+      var btn = q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+      var msg = q('.ag-usage .ag-compact-section .ag-settings-msg');
+      return btn && btn.textContent === '压缩中…' && btn.disabled === true &&
+        msg && msg.textContent.indexOf('正在压缩') >= 0;
+    }, 2500, 'usage compact in progress');
+    usageCompactResolve({ compacted: true, savedTokens: 321 });
+    await waitFor(function () {
+      var btn = q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+      var msg = q('.ag-usage .ag-compact-section .ag-settings-msg');
+      return btn && btn.textContent === '压缩上下文' && btn.disabled === false &&
+        msg && msg.textContent.indexOf('上下文已压缩') >= 0 && msg.textContent.indexOf('321') >= 0;
+    }, 3000, 'usage compact success');
+    check('usage panel compact success feedback and state refresh',
+      q('.ag-usage .ag-compact-section .ag-settings-msg.ok').textContent.indexOf('321') >= 0,
+      q('.ag-usage .ag-compact-section .ag-settings-msg').textContent);
+    runtime.compactContext = origUsageCompact;
+    click(q('.ag-usage .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('usage panel closed after compact test', q('.ag-usage').hidden === true);
+    await openControlsPanel();
+    await waitFor(function () { return q('.ag-controls .ag-session-control') && q('.ag-controls [data-ag-action="developer-mode-toggle"]'); }, 3000, 'session control restored after usage compact');
+
+    // 开发者模式：会话级；信息条常驻芯片开/关，开启不会产生可见提醒消息。
+    var msgCountBeforeDev = qa('.ag-msg').length;
+    check('developer chip is always visible in info bar (off)', q('.ag-dev-badge') && q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：关', q('.ag-dev-badge') && q('.ag-dev-badge').textContent);
+    click(q('.ag-controls [data-ag-action="developer-mode-toggle"]'));
+    await waitFor(function () {
+      return q('.ag-dev-badge') && q('.ag-dev-badge').textContent === '开发者：开' &&
+        q('.ag-controls .ag-session-control') && q('.ag-controls .ag-session-control').textContent.indexOf('当前会话的开发者模式已开启') >= 0 &&
+        q('.ag-controls [data-ag-action="developer-mode-toggle"]').textContent === '关闭当前会话的开发者模式';
+    }, 3000, 'developer mode on');
+    check('developer mode toggle is session-scoped and shows chip', q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：开' && modals.length > 0 && modals[modals.length - 1].title.indexOf('当前会话') >= 0 && modals[modals.length - 1].message.indexOf('会话级持久化') >= 0 && modals[modals.length - 1].message.indexOf('仅当前这一个会话生效') >= 0, (modals.length ? modals[modals.length - 1].title : 'no modal') + ' | ' + q('.ag-dev-badge').textContent);
+    check('developer mode on keeps hidden notice out of visible messages', qa('.ag-msg').length === msgCountBeforeDev && shadow.textContent.indexOf('[开发者模式提醒]') < 0, 'msgs=' + qa('.ag-msg').length + ' before=' + msgCountBeforeDev);
+    var badgeRectOn = q('.ag-dev-badge').getBoundingClientRect();
+    check('layout: developer badge fits narrow header', badgeRectOn.left >= -0.5 && badgeRectOn.right <= window.innerWidth + 0.5 && q('.ag-dev-badge').scrollWidth <= q('.ag-dev-badge').clientWidth + 1 && q('.ag-sub').scrollWidth <= q('.ag-sub').clientWidth + 1, JSON.stringify({ left: badgeRectOn.left, right: badgeRectOn.right, vw: window.innerWidth }) + ' sub=' + q('.ag-sub').scrollWidth + '/' + q('.ag-sub').clientWidth);
+    check('developer mode status copy mentions session scope and user-controlled close', q('.ag-controls .ag-session-control').textContent.indexOf('仅这个会话') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('其他会话互不影响') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('AI 不能自行关闭') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('影响所有会话') < 0, q('.ag-controls .ag-session-control').textContent);
+    check('developer mode toggle toast mentions session scope', toasts.some(function (t) { return String(t[0]).indexOf('当前会话的开发者模式已开启') >= 0; }), JSON.stringify(toasts.slice(-3)));
+    await closeControlsPanel();
+    check('controls panel closed', q('.ag-controls').hidden === true);
+
+    // 开发者模式开启后的普通 run：隐藏提醒不渲染为用户可见消息，徽标保持可见。
+    var visibleUserBeforeDevRun = qa('.ag-msg.user').length;
+    setVal(input, '开发者模式开启后的普通消息');
+    click(q('[data-ag-action="composer-primary"]'));
+    await waitFor(function () { return q('[data-ag-action="composer-primary"]').textContent === '发送' && qa('.ag-msg.user').length === visibleUserBeforeDevRun + 1; }, 4000, 'devmode on run finish');
+    check('hidden developer notice is not rendered as a visible user message', qa('.ag-msg.user').length === visibleUserBeforeDevRun + 1 && shadow.textContent.indexOf('[开发者模式提醒]') < 0 && q('.ag-dev-badge').hidden === false, 'userMsgs=' + qa('.ag-msg.user').length + ' before=' + visibleUserBeforeDevRun);
+
+    // 5. 设置面板
+    click(q('.ag-top [data-ag-action="open-settings"]'));
+    await waitFor(function () { return q('.ag-settings').hidden === false && q('.ag-settings .ag-form').hidden === false; }, 2500, 'settings open');
+    check('settings header/body labels global scope and settings entry is singular',
+      q('.ag-settings .ag-sheet-title').textContent === '全局设置' &&
+      q('.ag-settings .ag-scope-pill.global') && q('.ag-settings .ag-scope-pill.global').textContent.indexOf('全局') >= 0 &&
+      q('.ag-settings .ag-scope-banner.global') && q('.ag-settings .ag-scope-banner.global').textContent.indexOf('影响所有会话') >= 0 &&
+      q('.ag-top [data-ag-action="open-settings"]').getAttribute('aria-label').indexOf('全局') >= 0 &&
+      qa('[data-ag-action="open-settings"]').filter(visible).length === 1,
+      q('.ag-settings .ag-scope-pill.global') && q('.ag-settings .ag-scope-pill.global').textContent);
+    check('settings has no session-level controls', !q('.ag-settings [data-ag-action="context-compact"]') && !q('.ag-settings [data-ag-action="developer-mode-toggle"]') && !q('.ag-settings [data-ag-action="workspace-switch-toggle"]') && !q('.ag-settings [data-ag-action="draft-agents"]'));
+    check('settings note does not imply AI can switch workspace', q('.ag-settings').textContent.indexOf('切换工作区授权') < 0 && q('.ag-settings').textContent.indexOf('workspace_select') < 0 && q('.ag-settings').textContent.indexOf('Agent 不能切换工作区') >= 0, q('.ag-settings .ag-form-note') && q('.ag-settings .ag-form-note').textContent);
+    check('settings keeps global instructions editor', !!q('.ag-settings textarea.ag-instructions-input') && !!q('.ag-settings [data-ag-action="instructions-save"]'));
+    await waitFor(function () { return q('.ag-settings .ag-playbook-text') && q('.ag-settings .ag-playbook-text').value.indexOf('Smoke playbook') >= 0; }, 2500, 'playbook read-only preview');
+    check('settings playbook is read-only and loaded from default workspace',
+      q('.ag-settings .ag-playbook-text').readOnly === true &&
+      q('.ag-settings .ag-playbook-text').value.indexOf('多架构边界速查') >= 0 &&
+      q('.ag-settings [data-ag-action="settings-playbook-copy"]') &&
+      q('.ag-settings [data-ag-action="settings-playbook-refresh"]') &&
+      q('.ag-settings').textContent.indexOf('不会修改工作区文件') >= 0);
+    check('settings points to session controls', q('.ag-settings').textContent.indexOf('会话控制') >= 0 && q('.ag-settings .ag-sheet-title').textContent.indexOf('全局') >= 0, q('.ag-settings .ag-sheet-title').textContent);
+    var sInputs = qa('.ag-settings input');
+    // DOM 顺序：pn, base, model, keyInput, maxOut, ctx, img, temp, webKeyInput
+    var pnI = sInputs[0], baseI = sInputs[1], modelI = sInputs[2], keyI = sInputs[3], maxI = sInputs[4], ctxI = sInputs[5], imgI = sInputs[6], tempI = sInputs[7], webKeyI = sInputs[8];
+    check('settings provider fields', pnI.value === 'OpenAI兼容' && baseI.value === 'https://example.test/v1' && modelI.value === 'fake-model' && maxI.value === '4096' && ctxI.value === '128000' && imgI.checked === true && tempI.value === '');
+    check('settings key never echoed', keyI.value === '' && webKeyI.value === '');
+    var keyStatus = q('.ag-settings .ag-key-status');
+    check('settings key status configured', keyStatus && keyStatus.textContent === '已配置');
+    check('settings missing hint ok', q('.ag-settings .ag-field-hint.ok') && q('.ag-settings .ag-field-hint.ok').textContent.indexOf('必填项已填写') >= 0);
+    // 测试连接
+    click(q('[data-ag-action="settings-test"]'));
+    await waitFor(function () { return q('.ag-test-result.ok') && q('.ag-test-result.ok').textContent.indexOf('连接成功') >= 0; }, 2500, 'test connection');
+    check('test connection shows models', qa('.ag-test-result .ag-model-btn').length === 2 && listModelsCalls >= 1, 'models=' + qa('.ag-test-result .ag-model-btn').length + ' calls=' + listModelsCalls);
+    // 保存新模型与 Key
+    setVal(modelI, 'fake-model-2');
+    setVal(keyI, 'sk-new-secret-123');
+    click(q('[data-ag-action="settings-save"]'));
+    await waitFor(async function () {
+      var snap = await settings.getSnapshot();
+      var k = await settings.getApiKey('provider');
+      return snap.provider.model === 'fake-model-2' && k === 'sk-new-secret-123';
+    }, 3000, 'settings saved');
+    await waitFor(function () { return q('[data-ag-action="settings-save"]').textContent === '保存'; }, 1000, 'save idle');
+    check('settings saved: model updated', (await settings.getSnapshot()).provider.model === 'fake-model-2');
+    check('settings saved: key input cleared', keyI.value === '' && webKeyI.value === '');
+    check('settings saved: no key in shadow text', shadow.textContent.indexOf('sk-new-secret') < 0 && shadow.textContent.indexOf('sk-initial-secret') < 0 && shadow.textContent.indexOf('sk-web-secret') < 0);
+    check('settings saved: no key in toast', toasts.every(function (t) { return String(t[0]).indexOf('sk-') < 0; }));
+    check('settings saved message', q('.ag-settings .ag-form .ag-settings-msg') && q('.ag-settings .ag-form .ag-settings-msg').textContent.indexOf('已保存') >= 0, q('.ag-settings .ag-form .ag-settings-msg') && q('.ag-settings .ag-form .ag-settings-msg').textContent);
+    // 非法保存
+    setVal(maxI, '0');
+    click(q('[data-ag-action="settings-save"]'));
+    await waitFor(function () { return q('.ag-settings .ag-form .ag-settings-msg.error') && q('.ag-settings .ag-form .ag-settings-msg.error').textContent.indexOf('最大输出 token') >= 0; }, 1500, 'validation error');
+    check('validation blocks invalid save', q('.ag-settings .ag-form .ag-settings-msg.error').textContent.indexOf('最大输出 token') >= 0 && (await settings.getSnapshot()).provider.maxOutputTokens === 4096);
+    setVal(maxI, '4096');
+    // 清除 provider key
+    click(q('.ag-settings [data-scope="provider"][data-ag-action="settings-clear-key"]'));
+    await waitFor(async function () { return (await settings.getApiKey('provider')) === ''; }, 2000, 'provider key cleared');
+    await waitFor(function () { return q('.ag-settings .ag-key-status').textContent === '未配置'; }, 1000, 'key status missing');
+    check('clear key used devtool modal', modals.some(function (m) { return m && m.title === '清除 API Key' && m.danger === true; }), JSON.stringify(modals.map(function (m) { return m && m.title; })));
+    check('clear key status updated', q('.ag-settings .ag-key-status').textContent === '未配置' && keyI.value === '');
+    // 清空必填生成 provider warning
+    setVal(baseI, '');
+    setVal(modelI, '');
+    click(q('[data-ag-action="settings-save"]'));
+    await waitFor(async function () { return (await runtime.getSettingsSnapshot()).providerReady === false; }, 2500, 'provider not ready');
+    await waitFor(function () { return q('.ag-warn').hidden === false && q('.ag-warn').textContent.indexOf('尚未配置模型 Provider') >= 0; }, 1500, 'provider warning');
+    check('provider warning lists missing fields', q('.ag-warn').textContent.indexOf('Base URL') >= 0 && q('.ag-warn').textContent.indexOf('模型名') >= 0, q('.ag-warn').textContent);
+    check('provider guide card points to top settings without duplicate CTA and states global scope',
+      !!q('.ag-warn .ag-warn-body') &&
+      !!q('.ag-warn .ag-warn-title') &&
+      q('.ag-warn .ag-warn-title').textContent.indexOf('模型') >= 0 &&
+      q('.ag-warn .ag-warn-hint') && q('.ag-warn .ag-warn-hint').textContent.indexOf('全局设置') >= 0 &&
+      qa('.ag-warn [data-ag-action="open-settings"]').length === 0 &&
+      qa('[data-ag-action="open-settings"]').filter(visible).length === 1 &&
+      !q('.ag-quickbar [data-ag-action="open-settings"]'),
+      q('.ag-warn').textContent);
+    click(q('.ag-settings .ag-close') || q('.ag-settings .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('settings panel closed', q('.ag-settings').hidden === true);
+    // 发送前 provider 未就绪
+    setVal(input, '不会发送');
+    click(q('[data-ag-action="composer-primary"]'));
+    await sleep(30);
+    check('send without provider warns', toasts.some(function (t) { return String(t[0]).indexOf('请先配置模型 Provider') >= 0; }), JSON.stringify(toasts));
+    check('send without provider keeps input', input.value === '不会发送');
+    check('send without provider opens settings', q('.ag-settings').hidden === false);
+    click(q('.ag-settings .ag-sheet-actions [data-ag-action="close-panel"]'));
+    setVal(input, '');
+    await sleep(20);
+    check('bottom quickbar compact shortcut disables with provider reason',
+      q('.ag-quickbar [data-ag-action="context-compact"]').disabled === true &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('尚未配置模型 Provider') >= 0,
+      q('.ag-quickbar [data-ag-action="context-compact"]').title);
+    click(q('.ag-quickbar [data-ag-action="open-usage"]'));
+    await waitFor(function () {
+      return q('.ag-usage').hidden === false && q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+    }, 3000, 'usage panel without provider');
+    check('usage panel compact button is disabled with provider reason',
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').disabled === true &&
+      q('.ag-usage .ag-compact-section .ag-field-hint.warn').textContent.indexOf('尚未配置模型 Provider') >= 0 &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').title.indexOf('尚未配置模型 Provider') >= 0,
+      q('.ag-usage .ag-compact-section').textContent);
+    click(q('.ag-usage .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('usage panel closes after provider-disabled compact check', q('.ag-usage').hidden === true);
+
+    // 6. 会话抽屉：新建第二个、重命名、置顶、删除
+    click(q('.ag-top [data-ag-action="open-sessions"]'));
+    await waitFor(function () { return q('.ag-sessions').hidden === false; }, 1000, 'sessions panel');
+    check('sessions drawer labels session-level scope',
+      q('.ag-sessions .ag-scope-pill.session') &&
+      q('.ag-sessions .ag-scope-pill.session').textContent.indexOf('会话级') >= 0,
+      q('.ag-sessions .ag-scope-pill.session') && q('.ag-sessions .ag-scope-pill.session').textContent);
+    click(q('.ag-sessions [data-ag-action="new-session"]'));
+    await waitFor(function () { return localStorage.getItem('devtool-agent.ui.activeSession') !== firstId && q('.ag-sessions').hidden === true; }, 2500, 'second session');
+    var secondId = localStorage.getItem('devtool-agent.ui.activeSession');
+    await waitFor(function () { return q('.ag-empty-title') && q('.ag-empty-title').textContent === '还没有消息'; }, 2000, 'second session empty');
+    await waitFor(function () { return q('.ag-empty-workspace') && q('.ag-empty-workspace').textContent.indexOf('ws-smoke:/') >= 0; }, 2500, 'empty workspace entry without provider');
+    check('empty workspace entry visible and switchable without provider', q('.ag-empty-workspace [data-ag-action="open-workspace-panel"]') && q('.ag-sub-summary').textContent.indexOf('模型未配置') >= 0 && q('.ag-warn').hidden === false, q('.ag-empty-workspace').textContent + ' | ' + q('.ag-sub-summary').textContent);
+    check('team quickbar hidden when session has no teammates', q('.ag-team-bar').hidden === true && q('.ag-team-bar-title').textContent === '队友 (0)', q('.ag-team-bar-title').textContent + ' hidden=' + q('.ag-team-bar').hidden);
+    await store.appendEvent(secondId, {
+      type: 'subagent.finished',
+      data: { jobId: 'job_team_one', sessionId: null, agentId: 'team-one', parentSessionId: secondId, title: '单人队友', state: 'done', ok: true, createdAt: new Date().toISOString() }
+    });
+    serviceEvent(secondId);
+    await waitFor(function () { return q('.ag-team-bar').hidden === false && q('.ag-team-bar-title').textContent === '队友 (1)' && qa('.ag-team-chip').length === 1; }, 3000, 'team quickbar one teammate');
+    check('team bar defaults collapsed to summary only, keeping task entry visible',
+      q('.ag-team-chips').hidden === true &&
+      q('.ag-team-head').getAttribute('aria-expanded') === 'false' &&
+      q('.ag-team-head-arrow').textContent === '▸' &&
+      q('.ag-team-tasks-btn') && visible(q('.ag-team-tasks-btn')) &&
+      q('.ag-team-tasks-btn').getAttribute('data-ag-action') === 'open-tasks' &&
+      q('.ag-team-bar-title').textContent === '队友 (1)',
+      q('.ag-team-bar').textContent);
+    click(q('.ag-team-head'));
+    await waitFor(function () { return q('.ag-team-chips').hidden === false; }, 1500, 'team bar expanded');
+    check('team bar expands on click and shows teammate state',
+      q('.ag-team-head').getAttribute('aria-expanded') === 'true' &&
+      q('.ag-team-head-arrow').textContent === '▾' &&
+      qa('.ag-team-chip').length === 1 && q('.ag-team-chip').textContent.indexOf('已完成') >= 0 &&
+      q('.ag-team-chip').textContent.indexOf('单人队友') >= 0,
+      q('.ag-team-bar').textContent);
+    click(q('.ag-team-head'));
+    await waitFor(function () { return q('.ag-team-chips').hidden === true; }, 1500, 'team bar collapsed');
+    check('team bar collapses again on second click', q('.ag-team-head').getAttribute('aria-expanded') === 'false' && q('.ag-team-head-arrow').textContent === '▸');
+    for (var teamIdx = 0; teamIdx < 9; teamIdx++) {
+      await store.appendEvent(secondId, {
+        type: 'subagent.finished',
+        data: {
+          jobId: 'job_team_more_' + teamIdx, sessionId: null, agentId: 'team-more-' + teamIdx,
+          parentSessionId: secondId, title: '多人队友' + teamIdx,
+          state: teamIdx === 0 ? 'running' : 'done', ok: teamIdx !== 0,
+          createdAt: new Date().toISOString()
+        }
+      });
+    }
+    serviceEvent(secondId);
+    await waitFor(function () {
+      return q('.ag-team-bar').hidden === false && q('.ag-team-bar-title').textContent === '队友 (10)' &&
+        qa('.ag-team-chip').length === 9 && q('.ag-team-more') && q('.ag-team-more').textContent === '+2';
+    }, 3000, 'team quickbar many teammates');
+    check('team bar stays collapsed by default with many teammates',
+      q('.ag-team-chips').hidden === true && q('.ag-team-head').getAttribute('aria-expanded') === 'false');
+    click(q('.ag-team-head'));
+    await waitFor(function () { return q('.ag-team-chips').hidden === false; }, 1500, 'team bar expanded many');
+    check('team quickbar caps visible chips and adds overflow entry', qa('.ag-team-chip').length === 9 && q('.ag-team-more').textContent === '+2' && !!q('.ag-team-chip.state-running'), q('.ag-team-bar').textContent);
+    check('layout: many teammates stay scrollable inside quickbar', q('.ag-below').scrollWidth <= q('.ag-below').clientWidth + 1 && q('.ag-team-bar').scrollWidth <= q('.ag-team-bar').clientWidth + 1,
+      'below=' + q('.ag-below').scrollWidth + '/' + q('.ag-below').clientWidth + ' bar=' + q('.ag-team-bar').scrollWidth + '/' + q('.ag-team-bar').clientWidth);
+    click(q('.ag-team-more'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false; }, 2500, 'team overflow opens tasks');
+    check('team overflow entry opens task panel', q('.ag-tasks').hidden === false);
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    click(q('.ag-top [data-ag-action="open-sessions"]'));
+    await waitFor(function () { return qa('.ag-session-row').length === 2; }, 2000, 'two session rows');
+    // 重命名（当前 active 行）
+    click(q('.ag-session-row.active [data-ag-action="session-rename"]'));
+    await waitFor(function () { return !!q('.ag-rename-input'); }, 1000, 'rename input');
+    var renameInput = q('.ag-rename-input');
+    renameInput.value = '重命名测试';
+    renameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await waitFor(async function () { return (await store.getSession(secondId)).title === '重命名测试'; }, 2500, 'rename saved');
+    await waitFor(function () { return q('.ag-session-row.active .ag-session-title') && q('.ag-session-row.active .ag-session-title').textContent === '重命名测试'; }, 1500, 'rename rendered');
+    check('rename updated row', q('.ag-session-row.active .ag-session-title').textContent === '重命名测试');
+    // 置顶
+    click(q('.ag-session-row.active [data-ag-action="session-pin"]'));
+    await waitFor(async function () { return (await store.getSession(secondId)).pinned === true; }, 2500, 'pinned');
+    await waitFor(function () { return q('.ag-session-row.active [data-ag-action="session-pin"]') && q('.ag-session-row.active [data-ag-action="session-pin"]').textContent === '取消置顶'; }, 1500, 'pin label');
+    check('pin updated', q('.ag-session-row.active [data-ag-action="session-pin"]').textContent === '取消置顶');
+    // 删除（active）
+    click(q('.ag-session-row.active [data-ag-action="session-delete"]'));
+    await waitFor(function () { return localStorage.getItem('devtool-agent.ui.activeSession') === firstId; }, 3000, 'delete switches active');
+    await waitFor(function () { return qa('.ag-session-row').length === 1; }, 2000, 'one session row after delete');
+    check('delete used devtool modal', modals.some(function (m) { return m && m.title === '删除会话' && m.danger === true && String(m.message).indexOf('不会删除开发工具工作区文件') >= 0; }), JSON.stringify(modals.map(function (m) { return m && m.title; })));
+    check('delete removed session and kept other', (await store.getSession(secondId)) === null && (await store.getSession(firstId)) !== null);
+    check('active switched to remaining session', localStorage.getItem('devtool-agent.ui.activeSession') === firstId);
+    // 归档另一个新会话
+    click(q('.ag-sessions [data-ag-action="new-session"]'));
+    await waitFor(async function () { return localStorage.getItem('devtool-agent.ui.activeSession') !== firstId; }, 2500, 'third session');
+    var thirdId = localStorage.getItem('devtool-agent.ui.activeSession');
+    await waitFor(function () { return q('.ag-sessions').hidden === true; }, 1000, 'drawer closed after new');
+    click(q('.ag-top [data-ag-action="open-sessions"]'));
+    await waitFor(function () { return qa('.ag-session-row').length === 2; }, 2000, 'third row');
+    click(q('.ag-session-row.active [data-ag-action="session-archive"]'));
+    await waitFor(async function () { return (await store.getSession(thirdId)).archived === true; }, 3000, 'archived');
+    await waitFor(function () { return localStorage.getItem('devtool-agent.ui.activeSession') === firstId; }, 3000, 'archive switches active');
+    await waitFor(function () { return qa('.ag-session-row').length === 1; }, 2000, 'archived hidden from default list');
+    var archiveCheck = q('.ag-sessions input[type="checkbox"]');
+    archiveCheck.checked = true;
+    archiveCheck.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(function () { return qa('.ag-session-row').length === 2 && q('.ag-session-row.archived'); }, 2500, 'show archived');
+    check('show archived toggle lists archived', q('.ag-session-row.archived').textContent.indexOf('已归档') >= 0);
+    // 取消归档
+    click(q('.ag-session-row.archived [data-ag-action="session-archive"]'));
+    await waitFor(async function () { return (await store.getSession(thirdId)).archived === false; }, 2500, 'unarchived');
+    check('unarchive works', (await store.getSession(thirdId)).archived === false);
+    // 关闭抽屉
+    click(q('.ag-sessions .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('sessions drawer closed', q('.ag-sessions').hidden === true);
+
+    // 8. 布局检查（建议同时用窄屏 --window-size=390,844 运行本 smoke）
+    var infoToggleBtn = q('[data-ag-action="toggle-sub-info"]');
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && q('.ag-tasks .ag-sheet-body'); }, 2500, 'tasks panel for layout');
+    await sleep(40);
+    check('layout: tasks sheet fits viewport', q('.ag-tasks').getBoundingClientRect().right <= window.innerWidth + 0.5 && q('.ag-tasks .ag-sheet-body').scrollWidth <= q('.ag-tasks .ag-sheet-body').clientWidth + 2, 'tasks scrollWidth=' + q('.ag-tasks .ag-sheet-body').scrollWidth + ' client=' + q('.ag-tasks .ag-sheet-body').clientWidth);
+    check('layout: task panel keeps only task cards after session-control removal',
+      !!q('.ag-tasks .ag-task-card') && !q('.ag-tasks .ag-session-control') && !q('.ag-tasks [data-ag-action="developer-mode-toggle"]'));
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    await openControlsPanel();
+    await sleep(60);
+    var panelRect = q('.ag-panel').getBoundingClientRect();
+    check('layout: panel within viewport', panelRect.left >= -0.5 && panelRect.right <= window.innerWidth + 0.5 && panelRect.top >= -0.5 && panelRect.bottom <= window.innerHeight + 0.5, JSON.stringify({ left: panelRect.left, right: panelRect.right, top: panelRect.top, bottom: panelRect.bottom, vw: window.innerWidth, vh: window.innerHeight }));
+    check('layout: page no horizontal overflow', document.documentElement.scrollWidth <= window.innerWidth + 1, 'scrollWidth=' + document.documentElement.scrollWidth + ' vw=' + window.innerWidth);
+    check('layout: top bar fits width', q('.ag-top').scrollWidth <= q('.ag-top').clientWidth + 1, q('.ag-top').scrollWidth + ' > ' + q('.ag-top').clientWidth);
+    check('layout: controls sheet fits viewport', q('.ag-controls').getBoundingClientRect().right <= window.innerWidth + 0.5 && q('.ag-controls .ag-sheet-body').scrollWidth <= q('.ag-controls .ag-sheet-body').clientWidth + 2, 'controls scrollWidth=' + q('.ag-controls .ag-sheet-body').scrollWidth + ' client=' + q('.ag-controls .ag-sheet-body').clientWidth);
+    var scRect = q('.ag-controls .ag-session-control').getBoundingClientRect();
+    check('layout: session control within controls pane', scRect.right <= window.innerWidth + 0.5 && scRect.left >= -0.5);
+    if (q('.ag-sub-details').hidden) click(infoToggleBtn);
+    check('layout: info bar fits width when expanded', q('.ag-sub').scrollWidth <= q('.ag-sub').clientWidth + 1, q('.ag-sub').scrollWidth + ' > ' + q('.ag-sub').clientWidth);
+    var infoSpans = qa('.ag-sub-details > span');
+    check('layout: info details do not overflow', infoSpans.length >= 4 && infoSpans.every(function (s) { return s.getBoundingClientRect().right <= q('.ag-sub').getBoundingClientRect().right + 0.5; }));
+    await closeControlsPanel();
+    setVal(input, Array(12).fill('窄屏输入区自动扩展测试行内容较长用于检查换行不溢出').join('\n'));
+    await sleep(20);
+    var belowBox = q('.ag-below');
+    var inputRect = input.getBoundingClientRect();
+    check('layout: composer input within viewport and capped', inputRect.right <= window.innerWidth + 0.5 && inputRect.left >= -0.5 && inputRect.height <= 122, JSON.stringify({ left: inputRect.left, right: inputRect.right, height: inputRect.height, vw: window.innerWidth }));
+    check('layout: bottom area no horizontal overflow', belowBox.scrollWidth <= belowBox.clientWidth + 1 && q('.ag-composer').scrollWidth <= q('.ag-composer').clientWidth + 1, 'below=' + belowBox.scrollWidth + '/' + belowBox.clientWidth);
+    check('layout: send action stays inside', q('[data-ag-action="composer-primary"]').getBoundingClientRect().right <= window.innerWidth + 0.5);
+    setVal(input, '');
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    check('info bar collapsed before close', q('.ag-sub-details').hidden === true);
+
+    // 9. 队友会话：从任务面板“对话”进入；信息条与会话控制状态合理
+    // 队长切到 /src：验证顶部摘要显示完整 spaceId:/rootPath，并验证队友会话不继承/串台
+    click(q('[data-ag-action="toggle-sub-info"]'));
+    click(q('.ag-sub-ws'));
+    await waitFor(function () {
+      return q('.ag-workspace').hidden === false && qa('.ag-workspace .ag-ws-row').some(function (r) { return r.textContent.indexOf('src') >= 0; });
+    }, 3000, 'workspace panel for switch');
+    click(qa('.ag-workspace .ag-ws-row').filter(function (r) { return r.textContent.indexOf('src') >= 0; })[0]);
+    await waitFor(function () {
+      var cur = q('.ag-workspace .ag-ws-current');
+      var useBtn = qa('.ag-workspace button').filter(function (b) { return b.textContent.indexOf('使用当前目录') >= 0; })[0];
+      return cur && cur.textContent.indexOf('/src') >= 0 && useBtn && useBtn.disabled === false;
+    }, 3000, 'workspace panel at /src');
+    var useDirBtn = qa('.ag-workspace button').filter(function (b) { return b.textContent.indexOf('使用当前目录') >= 0; })[0];
+    click(useDirBtn);
+    await waitFor(function () {
+      return q('.ag-workspace').hidden === true && q('.ag-sub-summary').textContent.indexOf('ws-smoke:/src') >= 0;
+    }, 3000, 'captain workspace switched to /src');
+    check('captain summary shows full spaceId:/rootPath after switch', q('.ag-sub-summary').textContent.indexOf('ws-smoke:/src') >= 0, q('.ag-sub-summary').textContent);
+    check('workspace switch toast states current-session scope and inheritance',
+      toasts.some(function (t) {
+        return String(t[0]).indexOf('工作区已切换（仅当前会话）') >= 0 &&
+          String(t[0]).indexOf('队友继承队长绑定') >= 0;
+      }), JSON.stringify(toasts.slice(-3)));
+    check('workspace panel labels session-only scope',
+      q('.ag-workspace .ag-scope-pill.session') &&
+      q('.ag-workspace .ag-scope-pill.session').textContent.indexOf('仅当前会话') >= 0,
+      q('.ag-workspace .ag-scope-pill.session') && q('.ag-workspace .ag-scope-pill.session').textContent);
+    click(q('.ag-sub-ws-btn'));
+    await waitFor(function () {
+      return q('.ag-workspace').hidden === false && q('.ag-workspace .ag-ws-current');
+    }, 3000, 'workspace panel from visible top-bar button');
+    check('visible top-bar switch-workspace button opens session workspace panel',
+      q('.ag-workspace').hidden === false &&
+      q('.ag-workspace .ag-scope-pill.session') &&
+      q('.ag-workspace .ag-sheet-note').textContent.indexOf('只影响当前会话') >= 0,
+      q('.ag-workspace .ag-sheet-note').textContent);
+    click(q('.ag-workspace .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('workspace panel closes after visible button entry', q('.ag-workspace').hidden === true);
+    check('layout: visible workspace button and info bar fit narrow viewport',
+      q('.ag-sub').scrollWidth <= q('.ag-sub').clientWidth + 1 &&
+      q('.ag-sub-ws-btn').getBoundingClientRect().right <= window.innerWidth + 0.5,
+      'sub=' + q('.ag-sub').scrollWidth + '/' + q('.ag-sub').clientWidth + ' vw=' + window.innerWidth);
+
+    var childId = (await store.createSession({ parentSessionId: firstId, rootSessionId: firstId, depth: 1, title: '队友测试', workspaceId: 'ws-smoke' })).id;
+    var nowIso = new Date().toISOString();
+    await store.appendEvent(firstId, {
+      type: 'subagent.finished',
+      data: {
+        jobId: 'job_smoke_child', sessionId: childId, agentId: 'child-smoke', parentSessionId: firstId,
+        parentAgentId: 'root', mode: 'spawn', title: '队友测试', brief: '测试队友', state: 'done', ok: true,
+        resultSummary: '队友完成',
+        usage: { session: {
+          promptTokens: 383454, outputTokens: 29169, totalTokens: 412623,
+          cacheReadTokens: 368256, uncachedInputTokens: 15198,
+          requestCount: 11, usageCount: 11, complete: true
+        } },
+        createdAt: nowIso, startedAt: nowIso, finishedAt: nowIso, durationMs: 5,
+        turns: 2, lastRunDurationMs: 1200, totalDurationMs: 3400,
+        tokenBudget: 120000, tokensUsed: 44367, tokensRemaining: 75633,
+        budgetExceeded: false, budgetBasis: 'effective', hasResult: true
+      }
+    });
+    await store.appendEvent(firstId, {
+      type: 'subagent.finished',
+      data: {
+        jobId: 'job_smoke_budget', sessionId: null, agentId: 'child-budget', parentSessionId: firstId,
+        parentAgentId: 'root', mode: 'spawn', title: '预算队友', brief: '预算测试', state: 'error', ok: false,
+        error: {
+          code: 'ELIMIT',
+          message: '子代理有效 token 预算超限（未命中缓存输入+输出）: 44367 >= 40000',
+          reason: 'token_budget', budgetBasis: 'effective',
+          spentTokens: 44367, budgetTokens: 40000,
+          uncachedInputTokens: 15198, outputTokens: 29169, rawTokens: 412623, cacheReadTokens: 368256
+        },
+        resultSummary: '预算内已生成部分结果',
+        usage: { session: {
+          promptTokens: 383454, outputTokens: 29169, totalTokens: 412623,
+          cacheReadTokens: 368256, uncachedInputTokens: 15198,
+          requestCount: 11, usageCount: 11, complete: true
+        } },
+        createdAt: nowIso, startedAt: nowIso, finishedAt: nowIso, durationMs: 50,
+        turns: 3, lastRunDurationMs: 400, totalDurationMs: 2500,
+        tokenBudget: 40000, tokensUsed: 44367, tokensRemaining: 0,
+        budgetExceeded: true, budgetBasis: 'effective', hasResult: true
+      }
+    });
+    await store.appendEvent(firstId, {
+      type: 'subagent.finished',
+      data: {
+        jobId: 'job_smoke_legacy_budget', sessionId: null, agentId: 'child-legacy-budget', parentSessionId: firstId,
+        parentAgentId: 'root', mode: 'spawn', title: '旧口径预算任务', brief: '旧预算测试', state: 'error', ok: false,
+        error: {
+          code: 'ELIMIT', message: '子代理 token 预算超限: 1200 > 1000',
+          reason: 'token_budget', spentTokens: 1200, budgetTokens: 1000
+        },
+        resultSummary: '旧口径部分结果',
+        usage: { session: { promptTokens: 900, outputTokens: 300, totalTokens: 1200 } },
+        createdAt: nowIso, startedAt: nowIso, finishedAt: nowIso, durationMs: 50,
+        turns: 3, lastRunDurationMs: 400, totalDurationMs: 2500,
+        budgetExceeded: true, hasResult: true
+      }
+    });
+    await store.appendEvent(firstId, {
+      type: 'subagent.finished',
+      data: {
+        jobId: 'job_smoke_legacy', sessionId: null, agentId: 'child-legacy', parentSessionId: firstId,
+        parentAgentId: 'root', mode: 'spawn', title: '旧字段队友', state: 'done', ok: true
+      }
+    });
+    var runningStartedAt = new Date(Date.now() - 1500).toISOString();
+    await store.appendEvent(firstId, {
+      type: 'subagent.updated',
+      data: {
+        jobId: 'job_smoke_running', sessionId: null, agentId: 'child-running', parentSessionId: firstId,
+        parentAgentId: 'root', mode: 'spawn', title: '运行中队友', brief: '运行测试', state: 'running',
+        startedAt: runningStartedAt, turns: 1, lastRunDurationMs: 0, totalDurationMs: 3000,
+        tokenBudget: 2000, tokensUsed: 100, tokensRemaining: 1900,
+        budgetExceeded: false, budgetBasis: 'effective', hasResult: false
+      }
+    });
+    serviceEvent(firstId);
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () {
+      return q('.ag-tasks').hidden === false && q('.ag-tasks [data-ag-action="subagent-open-chat"]') &&
+        qa('.ag-tasks .ag-subagent-card').length === 5;
+    }, 4000, 'subagent cards');
+    var firstCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('队友测试') >= 0; })[0];
+    var budgetCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('预算队友') >= 0; })[0];
+    var legacyBudgetCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('旧口径预算任务') >= 0; })[0];
+    var legacyCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('旧字段队友') >= 0; })[0];
+    var runningCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('运行中队友') >= 0; })[0];
+    check('tasks tab shows teammate card', !!firstCard, q('.ag-tasks .ag-subagent-card') && q('.ag-tasks .ag-subagent-card').textContent);
+    check('teammate card shows turns/requests and both durations', !!firstCard && firstCard.textContent.indexOf('turns 2 (run)') >= 0 && firstCard.textContent.indexOf('requests 11') >= 0 && firstCard.textContent.indexOf('最后 run 1.2s') >= 0 && firstCard.textContent.indexOf('总耗时 3.4s') >= 0, firstCard && firstCard.textContent);
+    check('teammate card splits raw input/cache/uncached/output/total', !!firstCard && firstCard.textContent.indexOf('输入(含缓存) 383,454') >= 0 && firstCard.textContent.indexOf('缓存命中 368,256') >= 0 && firstCard.textContent.indexOf('未命中 15,198') >= 0 && firstCard.textContent.indexOf('输出 29,169') >= 0 && firstCard.textContent.indexOf('合计 412,623') >= 0, firstCard && firstCard.textContent);
+    check('teammate card shows effective budget/used/remaining + hint', !!firstCard && firstCard.textContent.indexOf('有效预算 120,000') >= 0 && firstCard.textContent.indexOf('有效已用 44,367') >= 0 && firstCard.textContent.indexOf('有效剩余 75,633') >= 0 && firstCard.textContent.indexOf('预算口径：有效 tokens = 未命中缓存输入 + 输出') >= 0, firstCard && firstCard.textContent);
+    check('budget-exceeded with result shows warning instead of plain failure', !!budgetCard && budgetCard.textContent.indexOf('预算超限（有结果）') >= 0 && budgetCard.textContent.indexOf('预算内已生成部分结果') >= 0 && budgetCard.textContent.indexOf('失败') < 0 && !!budgetCard.querySelector('.ag-subagent-warn') && !budgetCard.querySelector('.ag-subagent-error') && !!budgetCard.querySelector('.ag-pill.warn') && budgetCard.classList.contains('state-warn'), budgetCard && budgetCard.textContent);
+    check('budget-exceeded card shows effective budget and exhausted remaining', !!budgetCard && budgetCard.textContent.indexOf('有效预算 40,000') >= 0 && budgetCard.textContent.indexOf('有效已用 44,367') >= 0 && budgetCard.textContent.indexOf('有效剩余 0') >= 0 && budgetCard.textContent.indexOf('预算按有效口径') >= 0 && budgetCard.textContent.indexOf('turns 3 (run)') >= 0, budgetCard && budgetCard.textContent);
+    check('legacy budget card falls back to old error fields and labels', !!legacyBudgetCard && legacyBudgetCard.textContent.indexOf('预算超限（有结果）') >= 0 && legacyBudgetCard.textContent.indexOf('预算 1,000') >= 0 && legacyBudgetCard.textContent.indexOf('已用 1,200') >= 0 && legacyBudgetCard.textContent.indexOf('剩余 0') >= 0 && legacyBudgetCard.textContent.indexOf('输入(含缓存) 900') >= 0 && legacyBudgetCard.textContent.indexOf('输出 300') >= 0 && legacyBudgetCard.textContent.indexOf('合计 1,200') >= 0 && legacyBudgetCard.textContent.indexOf('有效预算') < 0, legacyBudgetCard && legacyBudgetCard.textContent);
+    check('legacy card without new fields shows N/A instead of wrong numbers', !!legacyCard && legacyCard.textContent.indexOf('turns N/A') >= 0 && legacyCard.textContent.indexOf('最后 run N/A') >= 0 && legacyCard.textContent.indexOf('总耗时 N/A') >= 0 && legacyCard.textContent.indexOf('预算') < 0, legacyCard && legacyCard.textContent);
+    check('running card uses live elapsed for last run instead of 0ms and shows totals/budget', !!runningCard && runningCard.textContent.indexOf('运行中') >= 0 && runningCard.textContent.indexOf('turns 1 (run)') >= 0 && runningCard.textContent.indexOf('requests N/A') >= 0 && runningCard.textContent.indexOf('最后 run ') >= 0 && runningCard.textContent.indexOf('最后 run 0ms') < 0 && runningCard.textContent.indexOf('最后 run N/A') < 0 && runningCard.textContent.indexOf('总耗时 3.0s') >= 0 && runningCard.textContent.indexOf('有效预算 2,000') >= 0 && runningCard.textContent.indexOf('有效已用 100') >= 0 && runningCard.textContent.indexOf('有效剩余 1,900') >= 0, runningCard && runningCard.textContent);
+    check('subagent cards draw effective-budget rings only when effective basis exists',
+      !!firstCard.querySelector('.ag-budget-ring-row .ag-ring[data-ring="subagent"]') &&
+      firstCard.querySelector('.ag-budget-ring-pct').textContent === '37%' &&
+      !!runningCard.querySelector('.ag-budget-ring-row .ag-ring[data-ring="subagent"]') &&
+      runningCard.querySelector('.ag-budget-ring-pct').textContent === '5%' &&
+      !legacyBudgetCard.querySelector('.ag-budget-ring-row') &&
+      !legacyCard.querySelector('.ag-budget-ring-row'),
+      firstCard.querySelector('.ag-budget-ring-pct') && firstCard.querySelector('.ag-budget-ring-pct').textContent);
+    check('legacy/no-budget subagents show no fake budget rings',
+      !legacyBudgetCard.querySelector('.ag-ring[data-ring="subagent"]') &&
+      !legacyCard.querySelector('.ag-ring[data-ring="subagent"]'),
+      legacyBudgetCard.innerHTML.slice(0, 200));
+    await waitFor(function () { return q('.ag-metric-row [data-ring="team"]'); }, 3000, 'top team budget ring');
+    var teamMeterBtn = q('.ag-metric-row [data-ag-action="open-team-budget"]');
+    check('top bar shows separate teammate effective-budget ring',
+      !!teamMeterBtn && teamMeterBtn.querySelector('.ag-ring[data-ring="team"]') &&
+      teamMeterBtn.querySelector('.ag-top-meter-value').textContent === '55%' &&
+      teamMeterBtn.title.indexOf('有效预算') >= 0 &&
+      teamMeterBtn.title.indexOf('上下文') < 0 &&
+      teamMeterBtn.querySelector('.ag-top-meter-label').textContent.indexOf('预算') >= 0,
+      teamMeterBtn && teamMeterBtn.title);
+    check('team quickbar chips include small budget rings for teammates with budgets',
+      qa('.ag-team-chip .ag-team-budget .ag-ring[data-ring="team-chip"]').length >= 2,
+      qa('.ag-team-chip .ag-team-budget').length);
+    var topBarWithMeters = q('.ag-top').getBoundingClientRect();
+    var metricRowWithMeters = q('.ag-metric-row').getBoundingClientRect();
+    var settingsRectWithMeters = q('.ag-top [data-ag-action="open-settings"]').getBoundingClientRect();
+    check('layout: context+team rings stay in a separate row and do not overlap top-bar buttons at narrow width',
+      metricRowWithMeters.top >= topBarWithMeters.bottom - 1 &&
+      metricRowWithMeters.bottom <= q('.ag-sub').getBoundingClientRect().top + 1 &&
+      settingsRectWithMeters.bottom <= topBarWithMeters.bottom + 0.5 &&
+      qa('.ag-top [data-ring]').length === 0 &&
+      q('.ag-metric-row').scrollWidth <= q('.ag-metric-row').clientWidth + 1 &&
+      q('.ag-top').scrollWidth <= q('.ag-top').clientWidth + 1,
+      'top=' + JSON.stringify({ top: topBarWithMeters.top, bottom: topBarWithMeters.bottom }) +
+        ' metric=' + JSON.stringify({ top: metricRowWithMeters.top, bottom: metricRowWithMeters.bottom }) +
+        ' settingsBottom=' + settingsRectWithMeters.bottom);
+    var cardsBody = q('.ag-tasks .ag-sheet-body');
+    check('layout: teammate cards fit narrow tasks pane', cardsBody.scrollWidth <= cardsBody.clientWidth + 2 && qa('.ag-tasks .ag-subagent-card').every(function (c) { return c.getBoundingClientRect().right <= window.innerWidth + 0.5; }), 'scrollWidth=' + cardsBody.scrollWidth + ' client=' + cardsBody.clientWidth);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('已开启') >= 0; }, 2500, 'team mode on for task board');
+    await store.appendEvent(firstId, { type: 'team.task.updated', data: { task: {
+      taskId: 'tt_ui_1', subject: '优化任务板层级', status: 'in_progress', ownerName: 'root',
+      revision: 3, blockedBy: [], writeScopes: ['src/agent/ui/index.js', 'src/agent/ui/styles.js'],
+      description: 'owner/写作用域/revision 可读。', createdByAgentId: 'root'
+    } } });
+    await store.appendEvent(firstId, { type: 'team.task.updated', data: { task: {
+      taskId: 'tt_ui_2', subject: '补齐窄屏断言', status: 'pending', ownerName: null,
+      revision: 1, blockedBy: ['tt_ui_1'], writeScopes: ['tests/ui-smoke.html'],
+      description: '等待前一个任务完成。', createdByAgentId: 'root'
+    } } });
+    serviceEvent(firstId);
+    await waitFor(function () { return qa('.ag-team-board .ag-team-task').length === 2; }, 3000, 'team task cards');
+    var taskCardA = qa('.ag-team-board .ag-team-task').filter(function (c) { return c.textContent.indexOf('优化任务板层级') >= 0; })[0];
+    var taskCardB = qa('.ag-team-board .ag-team-task').filter(function (c) { return c.textContent.indexOf('补齐窄屏断言') >= 0; })[0];
+    check('team task cards show owner, revision, write scopes and blocked_by',
+      !!taskCardA && taskCardA.textContent.indexOf('owner root') >= 0 &&
+      taskCardA.textContent.indexOf('revision 3') >= 0 &&
+      taskCardA.textContent.indexOf('写作用域') >= 0 &&
+      taskCardA.textContent.indexOf('src/agent/ui/index.js') >= 0 &&
+      taskCardA.textContent.indexOf('src/agent/ui/styles.js') >= 0 &&
+      !!taskCardB && taskCardB.textContent.indexOf('owner 未认领') >= 0 &&
+      taskCardB.textContent.indexOf('revision 1') >= 0 &&
+      taskCardB.textContent.indexOf('依赖') >= 0 &&
+      taskCardB.textContent.indexOf('tt_ui_1') >= 0 &&
+      taskCardB.textContent.indexOf('tests/ui-smoke.html') >= 0,
+      (taskCardB && taskCardB.textContent) || '');
+    check('layout: team task cards fit narrow tasks pane',
+      cardsBody.scrollWidth <= cardsBody.clientWidth + 2 &&
+      qa('.ag-team-board .ag-team-task').every(function (c) { return c.getBoundingClientRect().right <= window.innerWidth + 0.5; }),
+      'scrollWidth=' + cardsBody.scrollWidth + ' client=' + cardsBody.clientWidth);
+    click(q('.ag-tasks [data-ag-action="team-mode-toggle"]'));
+    await waitFor(function () { return q('.ag-team-board') && q('.ag-team-board').textContent.indexOf('未开启') >= 0; }, 2500, 'team mode off after task board check');
+    click(q('.ag-tasks [data-ag-action="subagent-open-chat"]'));
+    await waitFor(function () {
+      return q('.ag-tasks').hidden === true && q('.ag-title-text').textContent === '队友测试' &&
+        q('.ag-sub-summary').textContent.indexOf('队友') >= 0 && q('.ag-sub-details').hidden === true;
+    }, 4000, 'teammate session open');
+    check('subagent session info shows teammate marker and stays collapsed', q('.ag-sub-summary').textContent.indexOf('队友') >= 0 && q('.ag-sub-details').hidden === true && q('.ag-top [data-ag-action="subagent-back"]').hidden === false, q('.ag-sub-summary').textContent);
+    check('teammate session shows its own workspace, not captain binding', q('.ag-sub-summary').textContent.indexOf('ws-smoke:/') >= 0 && q('.ag-sub-summary').textContent.indexOf('ws-smoke:/src') < 0, q('.ag-sub-summary').textContent);
+    await waitFor(function () { return q('.ag-metric-row [data-ag-action="open-team-budget"]'); }, 3500, 'teammate session team budget ring');
+    var childTeamMeterBtn = q('.ag-metric-row [data-ag-action="open-team-budget"]');
+    check('teammate session top row labels team budget and shows role',
+      childTeamMeterBtn && childTeamMeterBtn.querySelector('.ag-ring[data-ring="team"]') &&
+      childTeamMeterBtn.title.indexOf('队友会话') >= 0 &&
+      childTeamMeterBtn.querySelector('.ag-top-meter-label').textContent === '团队预算',
+      childTeamMeterBtn && childTeamMeterBtn.title + ' | ' + childTeamMeterBtn.textContent);
+    click(childTeamMeterBtn);
+    await waitFor(function () { return q('.ag-tasks').hidden === false && q('.ag-tasks .ag-sheet-body'); }, 2500, 'team budget ring opens tasks');
+    check('team budget ring click opens tasks panel', q('.ag-tasks').hidden === false &&
+      q('.ag-tasks .ag-scope-pill.session').textContent.indexOf('当前会话') >= 0);
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    check('tasks panel closes after team budget ring entry', q('.ag-tasks').hidden === true);
+    await openControlsPanel();
+    await waitFor(function () { return q('.ag-controls .ag-session-control') && q('.ag-controls .ag-session-control').textContent.indexOf('队友会话') >= 0; }, 3000, 'teammate session control');
+    check('teammate session keeps dev mode disabled (not inherited) and cannot toggle', q('.ag-controls .ag-session-control').textContent.indexOf('这是子代理/队友会话：开发者模式始终禁用') >= 0 && q('.ag-controls .ag-session-control').textContent.indexOf('不继承') >= 0 && q('.ag-controls [data-ag-action="developer-mode-toggle"]').disabled === true && q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：关' && !q('.ag-controls [data-ag-action="workspace-switch-toggle"]'), q('.ag-controls .ag-session-control').textContent + ' | badge=' + q('.ag-dev-badge').textContent);
+    await closeControlsPanel();
+    // 临时恢复 Provider 以验证子代理会话可用；验证后恢复未配置状态，后续「无 Provider」断言不受影响。
+    await runtime.saveProviderConfig({ baseUrl: 'https://example.test/v1', model: 'fake-model' });
+    await runtime.setApiKey('provider', 'sk-initial-secret');
+    await waitFor(async function () { return (await runtime.getSettingsSnapshot()).providerReady === true; }, 2500, 'temporary provider ready for subagent compact');
+    check('bottom quickbar compact shortcut follows teammate session and is enabled',
+      q('.ag-quickbar [data-ag-action="context-compact"]').disabled === false &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('队友会话') >= 0 &&
+      q('.ag-quickbar [data-ag-action="context-compact"]').title.indexOf('仅影响当前会话') >= 0,
+      q('.ag-quickbar [data-ag-action="context-compact"]').title);
+    await waitFor(function () { return q('.ag-metric-row [data-ring="context"]'); }, 3500, 'teammate session context ring');
+    var childCtxMeterBtn = q('.ag-metric-row [data-ag-action="open-context-usage"]');
+    check('context ring identifies teammate session after switching sessions',
+      childCtxMeterBtn && childCtxMeterBtn.title.indexOf('队友会话') >= 0 &&
+      childCtxMeterBtn.title.indexOf('根会话') < 0,
+      childCtxMeterBtn && childCtxMeterBtn.title);
+    click(childCtxMeterBtn);
+    await waitFor(function () {
+      return q('.ag-usage').hidden === false && q('.ag-usage .ag-compact-section') &&
+        q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]');
+    }, 3000, 'teammate usage panel compact control');
+    check('subagent session compact policy is shown and allowed in usage panel',
+      q('.ag-usage .ag-compact-section').textContent.indexOf('队友会话') >= 0 &&
+      q('.ag-usage .ag-compact-section').textContent.indexOf('可独立手动压缩') >= 0 &&
+      q('.ag-usage .ag-compact-section').textContent.indexOf('父会话历史不受影响') >= 0 &&
+      q('.ag-usage .ag-compact-section [data-ag-action="context-compact"]').disabled === false,
+      q('.ag-usage .ag-compact-section').textContent);
+    click(q('.ag-usage .ag-sheet-actions [data-ag-action="close-panel"]'));
+    await runtime.clearApiKey('provider');
+    await runtime.saveProviderConfig({ baseUrl: '', model: '' });
+    await waitFor(async function () {
+      return (await runtime.getSettingsSnapshot()).providerReady === false && q('.ag-warn').hidden === false;
+    }, 2500, 'provider restored unconfigured after subagent compact check');
+    click(q('.ag-top [data-ag-action="subagent-back"]'));
+    await waitFor(function () { return q('.ag-sub-summary') && q('.ag-sub-summary').textContent.indexOf('队友') < 0 && q('.ag-top [data-ag-action="subagent-back"]').hidden === true && q('.ag-sub-summary').textContent.indexOf('ws-smoke:/src') >= 0; }, 3000, 'back to captain');
+    check('back to captain clears teammate marker and restores own workspace', q('.ag-sub-summary').textContent.indexOf('队友') < 0 && q('.ag-sub-details').hidden === true && q('.ag-sub-summary').textContent.indexOf('ws-smoke:/src') >= 0, q('.ag-sub-summary').textContent);
+
+    // 9.1 常驻队友快捷条（输入区上方）：数量、状态、点击导航、窄屏不溢出
+    await waitFor(function () {
+      return q('.ag-team-bar') && q('.ag-team-bar').hidden === false &&
+        q('.ag-team-bar-title').textContent === '队友 (5)' && qa('.ag-team-chip').length === 5;
+    }, 3000, 'team quickbar on captain');
+    check('team bar resets to collapsed default after switching sessions',
+      q('.ag-team-chips').hidden === true &&
+      q('.ag-team-head').getAttribute('aria-expanded') === 'false' &&
+      visible(q('.ag-team-tasks-btn')) &&
+      q('.ag-team-head').getAttribute('data-ag-action') === 'toggle-team-bar');
+    click(q('.ag-team-head'));
+    await waitFor(function () { return q('.ag-team-chips').hidden === false; }, 1500, 'captain team bar expanded');
+    check('team quickbar lists teammates with count', q('.ag-team-bar-title').textContent === '队友 (5)' && qa('.ag-team-chip').length === 5, q('.ag-team-bar-title').textContent + ' chips=' + qa('.ag-team-chip').length);
+    check('team quickbar distinguishes teammate states', !!q('.ag-team-chip.state-running') && !!q('.ag-team-chip.state-done') && !!q('.ag-team-chip.state-error') &&
+      q('.ag-team-chip.state-running').textContent.indexOf('运行中') >= 0 &&
+      q('.ag-team-chip.state-done').textContent.indexOf('已完成') >= 0 &&
+      q('.ag-team-chip.state-error').textContent.indexOf('预算超限') >= 0,
+      q('.ag-team-bar').textContent);
+    check('team quickbar keeps separate tasks entry and initial avatars',
+      !!q('.ag-team-head') && q('.ag-team-head').getAttribute('data-ag-action') === 'toggle-team-bar' &&
+      !!q('.ag-team-tasks-btn') && q('.ag-team-tasks-btn').getAttribute('data-ag-action') === 'open-tasks' &&
+      qa('.ag-team-avatar').length === 5 && qa('.ag-team-avatar').every(function (a) { return a.textContent.length >= 1; }), q('.ag-team-bar').textContent);
+    var teamBarRect = q('.ag-team-bar').getBoundingClientRect();
+    check('layout: team quickbar fits viewport and scrolls chips inside', teamBarRect.left >= -0.5 && teamBarRect.right <= window.innerWidth + 0.5 &&
+      q('.ag-team-bar').scrollWidth <= q('.ag-team-bar').clientWidth + 1 && q('.ag-below').scrollWidth <= q('.ag-below').clientWidth + 1,
+      JSON.stringify({ left: teamBarRect.left, right: teamBarRect.right, vw: window.innerWidth, barScroll: q('.ag-team-bar').scrollWidth, barClient: q('.ag-team-bar').clientWidth }));
+    click(q('.ag-team-tasks-btn'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && qa('.ag-tasks .ag-subagent-card').length === 5; }, 2500, 'team task entry opens tasks');
+    check('team bar task button opens task panel', q('.ag-tasks').hidden === false);
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    var teamDoneChip = q('.ag-team-chip.state-done');
+    check('team quickbar done chip has session action', !!teamDoneChip && teamDoneChip.getAttribute('data-ag-action') === 'subagent-open-chat' && !!teamDoneChip.getAttribute('data-ag-id'), teamDoneChip && teamDoneChip.outerHTML.slice(0, 200));
+    click(teamDoneChip);
+    await waitFor(function () {
+      return q('.ag-title-text').textContent === '队友测试' && q('.ag-top [data-ag-action="subagent-back"]').hidden === false &&
+        q('.ag-team-bar').hidden === false && qa('.ag-team-chip').length === 5;
+    }, 4000, 'team quickbar chip opens teammate session');
+    check('team quickbar chip opens teammate session and highlights current', q('.ag-title-text').textContent === '队友测试' &&
+      q('.ag-team-chip.current') && q('.ag-team-chip.current').textContent.indexOf('队友测试') >= 0, q('.ag-team-bar').textContent);
+    click(q('.ag-top [data-ag-action="subagent-back"]'));
+    await waitFor(function () {
+      return q('.ag-title-text').textContent !== '队友测试' && q('.ag-top [data-ag-action="subagent-back"]').hidden === true &&
+        q('.ag-team-bar').hidden === false && q('.ag-team-bar-title').textContent === '队友 (5)';
+    }, 3500, 'back to captain after quickbar teammate');
+
+    // 10. 2.3 UI：未结清 inbox 指示 + 后台任务（当前会话）
+    // 此时 Provider 未配置（.ag-warn 可见），队长空闲但仍有 1 个运行中的队友（subagent.updated）。
+    await waitFor(function () {
+      return q('.ag-warn').hidden === false && q('.ag-inbox-hint') && q('.ag-inbox-hint').hidden === false &&
+        q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0;
+    }, 2500, 'idle active-work hint');
+    check('inbox hint works without provider and shows unfinished work', q('.ag-warn').hidden === false && q('.ag-inbox-hint').hidden === false && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0, q('.ag-inbox-hint').textContent);
+    var hintRect = q('.ag-inbox-hint').getBoundingClientRect();
+    check('layout: inbox hint fits narrow viewport', hintRect.left >= -0.5 && hintRect.right <= window.innerWidth + 0.5 && q('.ag-inbox-hint').scrollWidth <= q('.ag-inbox-hint').clientWidth + 1 && q('.ag-below').scrollWidth <= q('.ag-below').clientWidth + 1, JSON.stringify({ left: hintRect.left, right: hintRect.right, vw: window.innerWidth, sw: q('.ag-inbox-hint').scrollWidth, cw: q('.ag-inbox-hint').clientWidth }));
+    var badgeRectInbox = q('.ag-dev-badge').getBoundingClientRect();
+    check('developer badge stays visible with inbox hint and does not overlap it', q('.ag-dev-badge').hidden === false && badgeRectInbox.bottom <= hintRect.top + 1 && badgeRectInbox.right <= window.innerWidth + 0.5, JSON.stringify({ badgeBottom: badgeRectInbox.bottom, hintTop: hintRect.top, vw: window.innerWidth }));
+
+    // 10.1 无 jobManager 容错：任务面板仍保留 Team/队友/任务清单，后台任务区明确不可用
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () {
+      return q('.ag-tasks').hidden === false && q('.ag-bg-jobs-section') && q('.ag-team-board') && q('.ag-subagent-section') && q('.ag-todo-list');
+    }, 2500, 'tasks with background section');
+    check('background jobs unavailable without jobManager (graceful)', q('.ag-bg-jobs-section').textContent.indexOf('后台任务（当前会话）') >= 0 && q('.ag-bg-jobs-section').textContent.indexOf('后台任务管理器不可用') >= 0 && qa('.ag-tasks .ag-subagent-card').length === 5, q('.ag-bg-jobs-section').textContent);
+    check('background section keeps existing goal/team/subagent/todo sections', !!q('.ag-tasks .ag-team-board') && !!q('.ag-tasks .ag-subagent-section') && qa('.ag-tasks .ag-todo').length === 3 && q('.ag-tasks').textContent.indexOf('任务清单') >= 0);
+    check('team quickbar works without jobManager and stays collapsed by default',
+      q('.ag-team-bar').hidden === false && q('.ag-team-chips').hidden === true &&
+      qa('.ag-team-chip').length === 5 && visible(q('.ag-team-tasks-btn')),
+      q('.ag-team-bar').textContent);
+
+    // 10.2 jobManager 存在但 available()=false：仍显示不可用，且不调用 listJobs
+    var jobsUnavailableListCalls = 0;
+    runtime.jobManager = { available: function () { return false; }, listJobs: function () { jobsUnavailableListCalls++; return []; } };
+    click(q('.ag-bg-jobs-section [data-ag-action="jobs-refresh"]'));
+    await sleep(30);
+    check('background jobs unavailable when manager reports not available', q('.ag-bg-jobs-section').textContent.indexOf('后台任务管理器不可用') >= 0 && jobsUnavailableListCalls === 0, q('.ag-bg-jobs-section').textContent);
+    runtime.jobManager = { available: function () { return true; }, listJobs: function () { var mockErr = new Error('mock jobs unavailable'); mockErr.code = 'EIO'; throw mockErr; } };
+    click(q('.ag-bg-jobs-section [data-ag-action="jobs-refresh"]'));
+    await waitFor(function () { return q('.ag-bg-jobs-section').textContent.indexOf('后台任务管理器不可用') >= 0 && q('.ag-bg-jobs-section').textContent.indexOf('读取失败：[EIO] mock jobs unavailable') >= 0; }, 1500, 'jobs list failure graceful');
+    check('background jobs list failure is graceful (no crash)', q('.ag-bg-jobs-section').textContent.indexOf('后台任务管理器不可用') >= 0 && q('.ag-bg-jobs-section').textContent.indexOf('mock jobs unavailable') >= 0 && qa('.ag-tasks .ag-subagent-card').length === 5, q('.ag-bg-jobs-section').textContent);
+
+    // 10.3 mock jobManager：当前会话列表、字段展示、停止成功/失败、事件刷新
+    var jobListCalls = [];
+    var cancelCalls = [];
+    var failNextCancel = false;
+    var mockNow = Date.now();
+    function mockJob(id, state, extra) {
+      var row = {
+        jobId: id,
+        kind: 'test.run',
+        state: state,
+        createdMs: mockNow - 3000,
+        startedMs: null,
+        finishedMs: null,
+        durationMs: 0,
+        timeoutMs: 120000,
+        errorCode: null,
+        error: null,
+        cancelled: false,
+        timedOut: false,
+        owner: { sessionId: firstId, agentId: 'root', depth: 0, toolId: 'test.run', label: '测试运行' }
+      };
+      Object.keys(extra || {}).forEach(function (k) { row[k] = extra[k]; });
+      row.createdAt = new Date(row.createdMs).toISOString();
+      row.startedAt = row.startedMs === null ? null : new Date(row.startedMs).toISOString();
+      row.finishedAt = row.finishedMs === null ? null : new Date(row.finishedMs).toISOString();
+      return row;
+    }
+    var mockJobs = [
+      mockJob('job_smoke_run', 'running', { startedMs: mockNow - 1500, durationMs: 1500, owner: { sessionId: firstId, agentId: 'root', depth: 0, toolId: 'test.run', label: '测试运行' } }),
+      mockJob('job_smoke_queued', 'queued', { kind: 'preview.run', owner: { sessionId: firstId, agentId: 'root', depth: 0, toolId: 'preview.run', label: '预览排队' } }),
+      mockJob('job_smoke_error', 'error', { startedMs: mockNow - 6000, finishedMs: mockNow - 1000, durationMs: 5000, timedOut: true, error: 'job 超时（120000ms）', errorCode: 'ETIMEOUT', owner: { sessionId: firstId, agentId: 'root', depth: 0, toolId: 'test.run', label: '超时任务' } }),
+      mockJob('job_smoke_done', 'done', { kind: 'sandbox.run', startedMs: mockNow - 900, finishedMs: mockNow - 100, durationMs: 800, owner: { sessionId: firstId, agentId: 'root', depth: 0, toolId: 'sandbox.run', label: '完成任务' } })
+    ];
+    var mockJobManager = {
+      available: function () { return true; },
+      listJobs: function (arg) {
+        jobListCalls.push(JSON.parse(JSON.stringify(arg)));
+        var sid = arg && arg.sessionId;
+        return mockJobs.filter(function (j) { return j.owner && j.owner.sessionId === sid; }).map(function (j) { return JSON.parse(JSON.stringify(j)); });
+      },
+      cancelJob: function (jobId, opts) {
+        cancelCalls.push([jobId, JSON.parse(JSON.stringify(opts))]);
+        if (failNextCancel) {
+          failNextCancel = false;
+          var mockErr = new Error('mock cancel denied');
+          mockErr.code = 'EACCES';
+          throw mockErr;
+        }
+        var target = null;
+        for (var i = 0; i < mockJobs.length; i++) {
+          if (mockJobs[i].jobId === jobId) { target = mockJobs[i]; break; }
+        }
+        if (!target) {
+          var notFound = new Error('job 不存在: ' + jobId);
+          notFound.code = 'ENOENT';
+          throw notFound;
+        }
+        target.state = 'cancelled';
+        target.cancelled = true;
+        target.errorCode = 'ECANCEL';
+        target.error = '已取消';
+        target.finishedMs = Date.now();
+        target.durationMs = 1500;
+        return JSON.parse(JSON.stringify(target));
+      }
+    };
+    runtime.jobManager = mockJobManager;
+    click(q('.ag-bg-jobs-section [data-ag-action="jobs-refresh"]'));
+    await waitFor(function () { return qa('.ag-bg-job').length === 4; }, 2000, 'mock bg jobs render');
+    check('jobs list reads only current session via listJobs({sessionId})', jobListCalls.length >= 1 && jobListCalls.every(function (a) { return a && a.sessionId === firstId && Object.keys(a).length === 1; }), JSON.stringify(jobListCalls.slice(-3)));
+    var runRow = qa('.ag-bg-job').filter(function (r) { return r.getAttribute('data-job-id') === 'job_smoke_run'; })[0];
+    var queuedRow = qa('.ag-bg-job').filter(function (r) { return r.getAttribute('data-job-id') === 'job_smoke_queued'; })[0];
+    var errorRow = qa('.ag-bg-job').filter(function (r) { return r.getAttribute('data-job-id') === 'job_smoke_error'; })[0];
+    var doneRow = qa('.ag-bg-job').filter(function (r) { return r.getAttribute('data-job-id') === 'job_smoke_done'; })[0];
+    check('background job row shows label/kind/state/live duration', !!runRow && runRow.textContent.indexOf('测试运行') >= 0 && runRow.textContent.indexOf('kind test.run') >= 0 && runRow.textContent.indexOf('运行中') >= 0 && runRow.textContent.indexOf('耗时 ') >= 0 && runRow.textContent.indexOf('耗时 N/A') < 0 && runRow.textContent.indexOf('job job_smoke_run') >= 0, runRow && runRow.textContent);
+    check('queued job shows queued state, N/A duration and stop button', !!queuedRow && queuedRow.textContent.indexOf('预览排队') >= 0 && queuedRow.textContent.indexOf('排队中') >= 0 && queuedRow.textContent.indexOf('耗时 N/A') >= 0 && !!queuedRow.querySelector('[data-ag-action="job-cancel"]'), queuedRow && queuedRow.textContent);
+    check('error job shows timed-out state/error and no stop button', !!errorRow && errorRow.textContent.indexOf('超时任务') >= 0 && errorRow.textContent.indexOf('失败/超时') >= 0 && errorRow.textContent.indexOf('错误：job 超时（120000ms）（ETIMEOUT）') >= 0 && !errorRow.querySelector('[data-ag-action="job-cancel"]'), errorRow && errorRow.textContent);
+    check('done job without result fields shows N/A and no stop button', !!doneRow && doneRow.textContent.indexOf('完成任务') >= 0 && doneRow.textContent.indexOf('已完成') >= 0 && doneRow.textContent.indexOf('结果：N/A') >= 0 && !doneRow.querySelector('[data-ag-action="job-cancel"]'), doneRow && doneRow.textContent);
+    var bgBody = q('.ag-tasks .ag-sheet-body');
+    check('layout: background jobs fit narrow tasks pane', bgBody.scrollWidth <= bgBody.clientWidth + 2 && qa('.ag-bg-job').every(function (r) { return r.getBoundingClientRect().right <= window.innerWidth + 0.5; }), 'scrollWidth=' + bgBody.scrollWidth + ' client=' + bgBody.clientWidth);
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 3 个任务在运行') >= 0; }, 2000, 'hint counts jobs plus subagent');
+    check('hint counts running/queued jobs plus running subagent', q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 3 个任务在运行；完成后会通知') >= 0, q('.ag-inbox-hint').textContent);
+
+    // 停止成功：调用 cancelJob(jobId, { sessionId, byModel:false, reason:'user_ui' })，刷新列表
+    click(runRow.querySelector('[data-ag-action="job-cancel"]'));
+    await waitFor(function () {
+      var r = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_run'; })[0];
+      return cancelCalls.length === 1 && r && r.textContent.indexOf('已取消') >= 0;
+    }, 2500, 'job cancelled');
+    check('job stop calls cancelJob with sessionId/byModel:false/reason:user_ui', cancelCalls.length === 1 && cancelCalls[0][0] === 'job_smoke_run' && cancelCalls[0][1].sessionId === firstId && cancelCalls[0][1].byModel === false && cancelCalls[0][1].reason === 'user_ui', JSON.stringify(cancelCalls));
+    var cancelledRow = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_run'; })[0];
+    check('job stop refreshes list: cancelled state, no stop button, success toast', !!cancelledRow && cancelledRow.textContent.indexOf('已取消') >= 0 && !cancelledRow.querySelector('[data-ag-action="job-cancel"]') && toasts.some(function (t) { return String(t[0]).indexOf('已停止后台任务：测试运行') >= 0; }), cancelledRow && cancelledRow.textContent);
+
+    // 停止失败：toast 报错、列表刷新后任务仍在排队且按钮恢复
+    failNextCancel = true;
+    var queuedRow2 = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_queued'; })[0];
+    click(queuedRow2.querySelector('[data-ag-action="job-cancel"]'));
+    await waitFor(function () { return toasts.some(function (t) { return String(t[0]).indexOf('停止后台任务失败') >= 0; }); }, 2500, 'cancel failure toast');
+    var queuedRow3 = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_queued'; })[0];
+    check('job stop failure toast and refreshed row stays queued', toasts.some(function (t) { return String(t[0]).indexOf('停止后台任务失败') >= 0 && String(t[0]).indexOf('mock cancel denied') >= 0; }) && !!queuedRow3 && queuedRow3.textContent.indexOf('排队中') >= 0 && !!queuedRow3.querySelector('[data-ag-action="job-cancel"]') && queuedRow3.querySelector('[data-ag-action="job-cancel"]').disabled === false, queuedRow3 && queuedRow3.textContent + ' | ' + JSON.stringify(toasts.slice(-3)));
+
+    // job 完成事件刷新：无需轮询，列表与未结清提示更新
+    var listCallsBeforeEvent = jobListCalls.length;
+    mockJobs[1].state = 'done';
+    mockJobs[1].finishedMs = Date.now();
+    mockJobs[1].durationMs = 640;
+    mockJobs[1].resultSummary = '预览完成摘要';
+    runtime.service.emit('job:finished', { sessionId: firstId, jobId: 'job_smoke_queued', state: 'done', label: '预览排队' });
+    await waitFor(function () {
+      var r = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_queued'; })[0];
+      return r && r.textContent.indexOf('已完成') >= 0 && r.textContent.indexOf('结果：预览完成摘要') >= 0;
+    }, 3000, 'job event refresh');
+    var eventDoneRow = qa('.ag-bg-job').filter(function (x) { return x.getAttribute('data-job-id') === 'job_smoke_queued'; })[0];
+    check('job:finished event refreshes list and shows result summary', !!eventDoneRow && eventDoneRow.textContent.indexOf('已完成') >= 0 && eventDoneRow.textContent.indexOf('结果：预览完成摘要') >= 0 && jobListCalls.length > listCallsBeforeEvent, eventDoneRow && eventDoneRow.textContent);
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行') >= 0; }, 2000, 'active count after job finish');
+    check('hint active count updates after job finishes', q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0, q('.ag-inbox-hint').textContent);
+
+    // 点击未结清提示打开任务面板后台任务区
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === true; }, 1500, 'close tasks before hint click');
+    click(q('.ag-inbox-hint'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && !!q('.ag-bg-jobs-section'); }, 2000, 'hint opens tasks');
+    check('clicking inbox hint opens tasks panel background jobs section', q('.ag-tasks').hidden === false && !!q('.ag-tasks .ag-bg-jobs-section') && q('.ag-tasks').textContent.indexOf('后台任务（当前会话）') >= 0);
+    click(q('.ag-tasks .ag-sheet-actions [data-ag-action="close-panel"]'));
+
+    // 10.4 inbox 事件：queued / wake-capped / wake-reset / delivered / dropped
+    runtime.service.emit('inbox:queued', {
+      sessionId: firstId, pending: 2, jobCount: 1, subagentCount: 1, agentMessageCount: 0,
+      jobIds: ['job_inbox_1'], subagentJobIds: ['subjob_inbox_1'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 0, maxConsecutiveWakes: 3, wakeCapped: false, wakeScheduled: true, wakeInFlight: false,
+      itemKind: 'job', jobId: 'job_inbox_1', agentId: null
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('待处理通知 2') >= 0; }, 1500, 'pending inbox hint');
+    check('inbox:queued shows compact pending breakdown', q('.ag-inbox-hint').hidden === false && q('.ag-inbox-hint').textContent.indexOf('待处理通知 2（后台任务 1 / 队友 1）') >= 0 && q('.ag-inbox-hint').textContent.indexOf('仍有 1 个任务在运行') >= 0, q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:wake-capped', {
+      sessionId: firstId, pending: 2, jobCount: 1, subagentCount: 1, agentMessageCount: 0,
+      jobIds: ['job_inbox_1'], subagentJobIds: ['subjob_inbox_1'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 3, maxConsecutiveWakes: 3, wakeCapped: true, wakeScheduled: false, wakeInFlight: false,
+      reason: 'max_consecutive_wakes', at: new Date().toISOString()
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('已达到自动唤醒上限，待你发消息处理') >= 0; }, 1500, 'wake capped hint');
+    check('inbox:wake-capped shows automatic wake cap notice', q('.ag-inbox-hint').textContent.indexOf('已达到自动唤醒上限，待你发消息处理') >= 0 && q('.ag-inbox-hint').textContent.indexOf('待处理通知 2（后台任务 1 / 队友 1）') >= 0 && q('.ag-inbox-hint').classList.contains('warn'), q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:wake-reset', { sessionId: firstId, previousWakeCount: 3, reason: 'user_message', pending: 2 });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('已达到自动唤醒上限') < 0 && q('.ag-inbox-hint').textContent.indexOf('待处理通知 2') >= 0; }, 1500, 'wake reset hint');
+    check('inbox:wake-reset clears capped state but keeps pending indicator', q('.ag-inbox-hint').textContent.indexOf('已达到自动唤醒上限') < 0 && q('.ag-inbox-hint').textContent.indexOf('待处理通知 2（后台任务 1 / 队友 1）') >= 0, q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:delivered', {
+      sessionId: firstId, mode: 'wake', runId: 'run_inbox_1', count: 2, jobCount: 1, subagentCount: 1, agentMessageCount: 0,
+      jobIds: ['job_inbox_1'], subagentJobIds: ['subjob_inbox_1'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 1, maxConsecutiveWakes: 3, pending: 0, at: new Date().toISOString()
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行') >= 0; }, 1500, 'delivered clears pending hint');
+    check('inbox:delivered auto-clears pending indicator', q('.ag-inbox-hint').hidden === false && q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0, q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:queued', {
+      sessionId: firstId, pending: 1, jobCount: 1, subagentCount: 0, agentMessageCount: 0,
+      jobIds: ['job_drop'], subagentJobIds: [], agentIds: [], fromAgentIds: [],
+      wakeCount: 0, maxConsecutiveWakes: 3, wakeCapped: false, wakeScheduled: true, wakeInFlight: false,
+      itemKind: 'job', jobId: 'job_drop', agentId: null
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('待处理通知 1（后台任务 1）') >= 0; }, 1500, 'pending before drop');
+    runtime.service.emit('inbox:dropped', {
+      sessionId: firstId, reason: 'session_missing', at: new Date().toISOString(),
+      count: 1, jobCount: 1, subagentCount: 0, agentMessageCount: 0,
+      jobIds: ['job_drop'], subagentJobIds: [], agentIds: [], fromAgentIds: []
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行') >= 0; }, 1500, 'dropped clears hint');
+    check('inbox:dropped clears pending indicator', q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0, q('.ag-inbox-hint').textContent);
+
+    // 10.5 会话隔离：队友会话用自己的 getInbox/事件，不串台到队长
+    var origGetInbox = runtime.service.getInbox;
+    var getInboxCalls = [];
+    var childInboxFake = {
+      sessionId: childId, pending: 1, jobCount: 0, subagentCount: 1, agentMessageCount: 0,
+      jobIds: [], subagentJobIds: ['subjob_child_msg'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 0, maxConsecutiveWakes: 3, wakeCapped: false, wakeScheduled: false, wakeInFlight: false
+    };
+    runtime.service.getInbox = function (sid) {
+      getInboxCalls.push(sid);
+      if (sid === childId) return JSON.parse(JSON.stringify(childInboxFake));
+      return origGetInbox.call(runtime.service, sid);
+    };
+    runtime.service.emit('inbox:queued', {
+      sessionId: childId, pending: 1, jobCount: 0, subagentCount: 1, agentMessageCount: 0,
+      jobIds: [], subagentJobIds: ['subjob_child_msg'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 0, maxConsecutiveWakes: 3, wakeCapped: false, wakeScheduled: false, wakeInFlight: false,
+      itemKind: 'subagent', jobId: 'subjob_child_msg', agentId: 'child-smoke'
+    });
+    await sleep(40);
+    check('teammate inbox event does not leak into captain hint', q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行') >= 0, q('.ag-inbox-hint').textContent);
+    click(q('.ag-top [data-ag-action="open-tasks"]'));
+    await waitFor(function () { return q('.ag-tasks').hidden === false && qa('.ag-tasks .ag-subagent-card').length === 5; }, 2500, 'tasks for inbox cross-talk');
+    var childCard = qa('.ag-tasks .ag-subagent-card').filter(function (c) { return c.textContent.indexOf('队友测试') >= 0; })[0];
+    click(childCard.querySelector('[data-ag-action="subagent-open-chat"]'));
+    await waitFor(function () {
+      return q('.ag-tasks').hidden === true && q('.ag-title-text').textContent === '队友测试' &&
+        q('.ag-inbox-hint').hidden === false && q('.ag-inbox-hint').textContent.indexOf('待处理通知 1（队友 1）') >= 0;
+    }, 4000, 'teammate own inbox hint');
+    check('subagent session shows its own inbox pending via getInbox(sessionId)', q('.ag-inbox-hint').textContent.indexOf('待处理通知 1（队友 1）') >= 0 && getInboxCalls.indexOf(childId) >= 0, JSON.stringify(getInboxCalls) + ' | ' + q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:error', {
+      sessionId: childId, error: { code: 'EIO', message: 'mock delivery failed' }, at: new Date().toISOString(),
+      count: 1, jobCount: 0, subagentCount: 1, agentMessageCount: 0,
+      jobIds: [], subagentJobIds: ['subjob_child_msg'], agentIds: ['child-smoke'], fromAgentIds: []
+    });
+    await sleep(40);
+    check('inbox:error keeps pending indicator on teammate session without crashing', q('.ag-inbox-hint').hidden === false && q('.ag-inbox-hint').textContent.indexOf('待处理通知 1（队友 1）') >= 0, q('.ag-inbox-hint').textContent);
+    runtime.service.emit('inbox:delivered', {
+      sessionId: childId, mode: 'wake', runId: 'run_child_inbox', count: 1, jobCount: 0, subagentCount: 1, agentMessageCount: 0,
+      jobIds: [], subagentJobIds: ['subjob_child_msg'], agentIds: ['child-smoke'], fromAgentIds: [],
+      wakeCount: 1, maxConsecutiveWakes: 3, pending: 0, at: new Date().toISOString()
+    });
+    await waitFor(function () { return q('.ag-inbox-hint').hidden === true; }, 1500, 'teammate delivered clears hint');
+    check('teammate delivered clears its own hint', q('.ag-inbox-hint').hidden === true, q('.ag-inbox-hint').hidden + ' | ' + q('.ag-inbox-hint').textContent);
+    click(q('.ag-top [data-ag-action="subagent-back"]'));
+    await waitFor(function () {
+      return q('.ag-title-text').textContent !== '队友测试' && q('.ag-inbox-hint').hidden === false &&
+        q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行') >= 0;
+    }, 3500, 'back to captain hint');
+    check('switching back restores captain hint without teammate pending', q('.ag-inbox-hint').textContent.indexOf('待处理通知') < 0 && q('.ag-inbox-hint').textContent.indexOf('本轮结束，仍有 1 个任务在运行；完成后会通知') >= 0 && getInboxCalls.indexOf(firstId) >= 0, JSON.stringify(getInboxCalls) + ' | ' + q('.ag-inbox-hint').textContent);
+    runtime.service.getInbox = origGetInbox;
+
+    // 7. 关闭 / 重开 / destroy
+    click(q('.ag-top [data-ag-action="close-ui"]'));
+    check('close hides app and shows FAB', q('.ag-app').hidden === true && q('.ag-fab').hidden === false);
+    click(q('.ag-fab'));
+    check('FAB reopens UI', q('.ag-app').hidden === false && q('.ag-fab').hidden === true);
+    await waitFor(function () { return q('.ag-composer').hidden === false; }, 2000, 'reopen composer');
+    check('info bar collapsed after reopen', q('.ag-sub-details').hidden === true && q('[data-ag-action="toggle-sub-info"]').textContent === '信息');
+    check('developer chip remains visible after reopen', q('.ag-dev-badge').hidden === false && q('.ag-dev-badge').textContent === '开发者：开');
+    // 用户从会话控制关闭当前会话开发者模式：芯片回到关、文案回到未开启（会话级口径）。
+    await openControlsPanel();
+    await waitFor(function () { return q('.ag-controls .ag-session-control') && q('.ag-controls [data-ag-action="developer-mode-toggle"]').textContent === '关闭当前会话的开发者模式'; }, 2500, 'session control for devmode off');
+    click(q('.ag-controls [data-ag-action="developer-mode-toggle"]'));
+    await waitFor(async function () { return q('.ag-dev-badge').textContent === '开发者：关' && q('.ag-controls [data-ag-action="developer-mode-toggle"]').textContent === '启用当前会话的开发者模式'; }, 3000, 'developer mode off');
+    check('developer mode off keeps chip visible in off state and restores session-off copy', q('.ag-dev-badge').hidden === false && q('.ag-controls .ag-session-control').textContent.indexOf('当前会话的开发者模式未开启') >= 0 && shadow.textContent.indexOf('[开发者模式提醒]') < 0, q('.ag-controls .ag-session-control').textContent);
+    await closeControlsPanel();
+    runtime.ui.close();
+    check('controller close()', runtime.ui.isOpen() === false && q('.ag-app').hidden === true);
+    runtime.ui.open();
+    check('controller open()', runtime.ui.isOpen() === true && q('.ag-app').hidden === false);
+    runtime.ui.destroy();
+    check('destroy removes host', document.getElementById('devtool-agent-root') === null);
+    check('destroyed isOpen false', runtime.ui.isOpen() === false);
+  } catch (e) {
+    errors.push('EXCEPTION: ' + (e && e.stack ? e.stack : String(e)));
+  }
+
+  var failed = checks.filter(function (c) { return !c.ok; });
+  var out = {
+    total: checks.length,
+    passed: checks.length - failed.length,
+    failed: failed.length,
+    errors: errors,
+    checks: checks
+  };
+  document.getElementById('results').textContent = JSON.stringify(out, null, 2);
+  document.title = 'smoke:' + out.passed + '/' + out.total + (out.failed ? ' FAIL' : ' OK');
+})();
+</script>
+</body>
+</html>

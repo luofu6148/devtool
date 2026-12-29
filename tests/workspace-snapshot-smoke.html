@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<!--
+  devtool 工作区“只读快照空间多选批量删除”浏览器 smoke（非 node --test）。
+  用法（项目根目录）：
+    python3 -m http.server 8899 --bind 127.0.0.1 &
+    chromium --headless=new --no-sandbox --disable-gpu --window-size=390,844 \
+      --user-data-dir=/tmp/chrome-ws-snap-smoke --virtual-time-budget=12000 \
+      --dump-dom http://127.0.0.1:8899/tests/workspace-snapshot-smoke.html
+  结果在 #results JSON 与 <title>（smoke:workspace-snap 通过数/总数）。
+  这里用假 DT.workspace / DT.tools 验证：版本级多选、全选/清空/计数、
+  删除只调用一次 workspace.snapshot.deleteMany（不带 ws，全局备份区）、
+  删除中按钮禁用、成功后刷新快照树。真实审批门禁由 tests/snapshot-backup.test.mjs 覆盖。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>workspace-snapshot-smoke</title>
+<link rel="stylesheet" href="../src/assets/styles.css">
+<link rel="stylesheet" href="../src/assets/ui.css">
+<style>
+  body { margin: 0; background: #0b1020; }
+  #devtool-v2-root { position: static; pointer-events: auto; }
+  #devtool-v2-root.dt-root { position: static; inset: auto; }
+  #panel { max-width: 430px; margin: 0 auto; padding: 10px; }
+</style>
+</head>
+<body>
+<pre id="results" style="white-space:pre-wrap;word-break:break-word;padding:12px;color:#9aa7c7"></pre>
+<div id="devtool-v2-root" class="dt-root" data-theme="dark">
+  <div id="panel" class="dt-set dt-stack"></div>
+</div>
+<script>
+var checks = [];
+var errors = [];
+function check(name, ok, detail) {
+  checks.push({ name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail).slice(0, 400) });
+  if (!ok) errors.push(name + ': ' + (detail === undefined ? '' : String(detail).slice(0, 800)));
+}
+function snapshotRecord(id, ws, label, content) {
+  return {
+    id: id, ws: ws, label: label, createdAt: '2026-12-29T00:00:0' + id.slice(-1) + '.000Z',
+    files: [{ path: '/a.txt', type: 'file', content: content, encoding: 'utf8', size: content.length }],
+    fileCount: 1, bytes: content.length
+  };
+}
+var snapshots = [
+  snapshotRecord('snap_1', 'default', 'v1', 'one'),
+  snapshotRecord('snap_2', 'ws_a', 'v2', 'two')
+];
+var toolCalls = [];
+var modalCalls = 0;
+var winConfirmCalls = 0;
+window.confirm = function () { winConfirmCalls++; return true; };
+var panelDef = null;
+var registeredTools = Object.create(null);
+function fakeToolList() {
+  return Object.keys(registeredTools).map(function (id) { return registeredTools[id]; });
+}
+var DT = {
+  appState: { activeWorkspaceId: 'default', settings: {} },
+  uiShared: {},
+  workspace: {
+    db: {
+      getAll: async function (store) { return store === 'snapshots' ? JSON.parse(JSON.stringify(snapshots)) : []; },
+      get: async function () { return undefined; },
+      put: async function () {},
+      del: async function () {}
+    },
+    listWorkspaces: async function () { return [{ id: 'default', name: '默认空间' }, { id: 'ws_a', name: 'A' }]; },
+    list: async function () { return []; },
+    stat: async function (ws, path) { return { ws: ws, path: path, type: 'dir' }; },
+    read: async function (ws, path) { return { ws: ws, path: path, content: '', encoding: 'utf8' }; },
+    readSnapshot: async function () { throw new Error('not used'); },
+    onChange: function () { return function () {}; }
+  },
+  tools: {
+    list: fakeToolList,
+    register: function (def) { registeredTools[def.id] = def; return def; },
+    call: async function (id, args, ctx) {
+      toolCalls.push({ id: id, args: JSON.parse(JSON.stringify(args || {})), ctx: JSON.parse(JSON.stringify(ctx || {})) });
+      var ids = Array.isArray(args && args.ids) ? args.ids : [];
+      var bytes = 0;
+      snapshots = snapshots.filter(function (s) {
+        if (ids.indexOf(s.id) < 0) return true;
+        bytes += s.bytes || 0;
+        return false;
+      });
+      return { deleted: ids.length, deletedIds: ids, bytesFreed: bytes };
+    }
+  },
+  UI: {
+    registerPanel: function (def) { panelDef = def; },
+    modal: function () { modalCalls++; return Promise.resolve(true); }
+  }
+};
+</script>
+<script src="../src/app/ui/workspace.js"></script>
+<script>
+(async function () {
+  'use strict';
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function waitFor(fn, timeoutMs, label) {
+    var started = Date.now();
+    for (;;) {
+      var v = false;
+      try { v = await fn(); } catch (_e) { v = false; }
+      if (v) return v;
+      if (Date.now() - started > (timeoutMs || 3000)) throw new Error('timeout waiting: ' + (label || 'condition'));
+      await sleep(20);
+    }
+  }
+  function q(sel) { return document.querySelector(sel); }
+  function qa(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function btnByText(text) {
+    var btns = qa('#panel button');
+    for (var i = 0; i < btns.length; i++) if (btns[i].textContent === text) return btns[i];
+    return null;
+  }
+  function visible(el) { return !!el && !el.classList.contains('dt-hidden') && getComputedStyle(el).display !== 'none'; }
+  try {
+    check('workspace panel registered', !!panelDef && panelDef.id === 'workspace');
+    panelDef.render(q('#panel'));
+    await waitFor(function () { return q('#panel .dt-ws-wssel'); }, 3000, 'workspace panel dom');
+    var sel = q('#panel .dt-ws-wssel');
+    check('snapshot space option exists', qa('#panel .dt-ws-wssel option').some(function (o) { return o.value === '__snapshots__'; }));
+    sel.value = '__snapshots__';
+    sel.dispatchEvent(new Event('change'));
+    await waitFor(function () { return qa('#panel .dt-snap-version-label').length === 2; }, 3000, 'snapshot versions rendered');
+
+    check('snapshot versions keep tree rows (not flattened)', qa('#panel .dt-snap-version-label').map(function (e) { return e.textContent; }).join('|') === 'v2|v1');
+    var multiBtn = btnByText('多选版本');
+    check('multi-select button visible in snapshot space', visible(multiBtn));
+    check('delete button hidden before multi-select', !visible(btnByText('删除所选')) && !visible(btnByText('全选当前版本')));
+    check('file tree buttons disabled in snapshot space', (function () {
+      var b = btnByText('+ 文件');
+      return !!b && b.disabled === true;
+    })());
+    check('snapshot controls are mobile-sized', !!multiBtn && multiBtn.getBoundingClientRect().height >= 30, multiBtn && multiBtn.getBoundingClientRect().height);
+
+    multiBtn.click();
+    await waitFor(function () { return qa('#panel .dt-ws-check').length === 2; }, 2000, 'version checkboxes');
+    check('version-level checkboxes shown (2 versions, not files)', qa('#panel .dt-ws-check').length === 2);
+    var delBtn = btnByText('删除所选');
+    check('delete button disabled with no selection', !!delBtn && delBtn.disabled === true && visible(delBtn));
+    check('selection count starts at 0', q('#panel .dt-snap-selcount').textContent === '已选 0 个', q('#panel .dt-snap-selcount').textContent);
+
+    qa('#panel .dt-ws-check')[0].click();
+    await waitFor(function () { return q('#panel .dt-snap-selcount').textContent === '已选 1 个'; }, 1000, 'one selected');
+    check('checkbox toggles version selection and count/delete label', q('#panel .dt-snap-selcount').textContent === '已选 1 个' && btnByText('删除所选 (1)') && btnByText('删除所选 (1)').disabled === false);
+
+    btnByText('全选当前版本').click();
+    await waitFor(function () { return q('#panel .dt-snap-selcount').textContent === '已选 2 个'; }, 1000, 'all selected');
+    check('select all current versions selects all 2', btnByText('删除所选 (2)') && btnByText('删除所选 (2)').disabled === false);
+
+    btnByText('清空选择').click();
+    await waitFor(function () { return q('#panel .dt-snap-selcount').textContent === '已选 0 个'; }, 1000, 'cleared');
+    check('clear selection empties count and disables delete', btnByText('删除所选') && btnByText('删除所选').disabled === true);
+
+    btnByText('全选当前版本').click();
+    await waitFor(function () { return btnByText('删除所选 (2)'); }, 1000, 'reselect all');
+    var pending = new Promise(function (resolve) { window.__resolveToolCall = resolve; });
+    var originalCall = DT.tools.call;
+    DT.tools.call = async function (id, args, ctx) {
+      var r = await originalCall(id, args, ctx);
+      if (window.__resolveToolCall) { var f = window.__resolveToolCall; window.__resolveToolCall = null; f(); }
+      return r;
+    };
+    btnByText('删除所选 (2)').click();
+    await waitFor(function () { return toolCalls.length === 1; }, 2000, 'delete tool call');
+    check('delete calls workspace.snapshot.deleteMany exactly once', toolCalls.length === 1 && toolCalls[0].id === 'workspace.snapshot.deleteMany');
+    check('global snapshot space sends ids without ws', !Object.prototype.hasOwnProperty.call(toolCalls[0].args, 'ws') && toolCalls[0].args.ids.slice().sort().join(',') === 'snap_1,snap_2', JSON.stringify(toolCalls[0].args));
+    check('delete call uses user context', toolCalls[0].ctx.actor === 'human' && toolCalls[0].ctx.origin === 'workspace.snapshots');
+    check('UI does not add a second confirmation dialog', winConfirmCalls === 0 && modalCalls === 0, 'confirm=' + winConfirmCalls + ' modal=' + modalCalls);
+    await waitFor(function () { return qa('#panel .dt-snap-version-label').length === 0 && q('#panel .dt-empty'); }, 2000, 'snapshot tree refreshed');
+    check('snapshot tree refreshes after delete', q('#panel .dt-empty').textContent.indexOf('暂无快照备份') >= 0, q('#panel .dt-empty').textContent);
+    check('selection mode resets and checkboxes gone', qa('#panel .dt-ws-check').length === 0 && !visible(btnByText('删除所选')) && !visible(btnByText('全选当前版本')));
+    check('multi-select button back to 多选版本', !!btnByText('多选版本'));
+  } catch (e) {
+    check('smoke runtime', false, (e && e.stack) || String(e));
+  }
+  var passed = checks.filter(function (c) { return c.ok; }).length;
+  document.title = 'smoke:workspace-snap ' + passed + '/' + checks.length;
+  q('#results').textContent = JSON.stringify({ passed: passed, total: checks.length, errors: errors, checks: checks }, null, 2);
+})();
+</script>
+</body>
+</html>
