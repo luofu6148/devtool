@@ -4,7 +4,18 @@
 
 devtool 把虚拟文件系统、编辑/预览/测试、命令台、封测打包和工具协议放在一个单文件页面里（`devtool.html`）。Agent 是独立的 JSON 包（`devtool-agent.json`），由 devtool 的 Agent 入口校验、安装后显式启动，不并入 `devtool.html`。
 
-- 本地优先：工作区、快照、审计、日志、会话和设置保存在浏览器 IndexedDB 中；没有自建后端、没有遥测。
+## 特色：纯前端 Agent
+
+devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，也不需要自建服务器。Agent 循环、Provider 请求、会话、工具调用、审批、审计和部分预览/测试都在浏览器页面内运行。
+
+- **无需后端/服务器**：不需要 Node、Python、Shell、Service Worker 或常驻进程；模型请求由浏览器直接发到你配置的 OpenAI-compatible Provider；
+- **单文件工作台**：`devtool.html` 可直接启动；Agent 是独立的 JSON 包，安装后由页面启动；
+- **本地优先**：工作区、会话、快照、日志、设置和审计保存在浏览器 IndexedDB；没有自建后端、没有遥测；
+- **真实工具运行**：Agent 可以读写浏览器虚拟文件系统、编辑/搜索/批量打包、在 sandbox iframe 中预览/测试，并通过统一协议接受审批和写审计；
+- **可移植**：不需要部署服务；刷新后数据保留，但正在运行的模型回合、Job、预览和测试会中断，需要重新启动。
+
+这里的“纯前端”指**应用运行时不依赖项目后端**；模型调用仍会从浏览器发往你选择的 Provider API，API Key 也保存在浏览器本地 IndexedDB。
+
 - 零第三方运行时依赖：纯 JS/CSS，不加载外部框架、字体或脚本；Node 只用于构建和测试。
 - 可以在浏览器内写/改 JS、HTML、CSS、JSON、Markdown 等文件，做预览、断言测试和打包；不是完整的 Node 开发环境。
 
