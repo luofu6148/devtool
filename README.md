@@ -4,6 +4,13 @@
 
 devtool 把虚拟文件系统、编辑/预览/测试、命令台、封测打包和工具协议放在一个单文件页面里（`devtool.html`）。Agent 是独立的 JSON 包（`devtool-agent.json`），由 devtool 的 Agent 入口校验、安装后显式启动，不并入 `devtool.html`。
 
+## 适用定位与局限（重要）
+
+- 这是一个浏览器内的开发工具，加上可选的 Agent 编排/工具执行层，不是独立的强推理编码模型。内置 Agent 在提示词、工具、审批、会话和子代理编排上提供帮助，但对代码质量和复杂推理的提升有限；实际效果主要取决于你配置的模型/Provider 的智能程度。
+- **适合**：小到中等规模的文件读写/搜索/整理、HTML/CSS/JS 预览与断言测试、截图/视觉检查、文件打包、已有工具的自动化调用。
+- **仍不适合**：重型 HTML/前端工程开发、大型多文件重构、需要 Node/npm/Shell/后端的构建与调试、长时间无人值守任务。这类任务请使用更强的编码 Agent/IDE 或本机完整开发环境。
+- 模型输出、截图和测试结果都需要人工审查；本工具不是生产级自动编码代理，也不是完整的安全沙箱。
+
 ## 特色：纯前端 Agent
 
 devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，也不需要自建服务器。Agent 循环、Provider 请求、会话、工具调用、审批、审计和部分预览/测试都在浏览器页面内运行。
@@ -25,7 +32,7 @@ devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，
 
 | 产物 | 当前版本 | 约束 |
 | --- | --- | --- |
-| `dist/devtool.html` | 0.3.30 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
+| `dist/devtool.html` | 0.3.31 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
 | `agent/dist/devtool-agent.json` | 2.7.9 | 要求 devtool >= 0.3.30；以 JSON 包安装，不受 HTML 的 1 MiB 限制；包内代码总量上限 4 MiB |
 
 `dist/` 是构建输出，不进入 Git。发布产物必须从冻结的发布提交重新运行构建脚本生成，体积、`buildId`/`sourceHash` 和 SHA-256 以 Release 附件及校验文件为准；不要复用旧构建，也不要把仓库中原有的旧 `dist/` 当作当前源码产物。
@@ -128,4 +135,4 @@ devtool 不依赖任何特定宿主、站点或框架的专用 API，也不需�
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE)。发布前会同步更新 `package.json` 等元数据；在正式发布前不会推送或创建公开仓库。
+本项目采用 [MIT License](LICENSE)。版本发布、产物校验与公开仓库流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。

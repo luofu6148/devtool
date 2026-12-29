@@ -1,6 +1,6 @@
 {
   "name": "devtool",
-  "version": "0.3.30",
+  "version": "0.3.31",
   "appOrder": [
     "app/core/util.js",
     "app/core/render-target.js",
