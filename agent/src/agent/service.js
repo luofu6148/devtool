@@ -1623,6 +1623,13 @@
       return s.slice(0, Math.max(0, max - 1)) + '…';
     }
 
+    /*
+     * 父会话 digest 不暴露 token 用量/预算：被预算耗尽停止的队友在父模型看来
+     * 只是“已停止”，并提示可用 send_message 显式唤醒继续（保留已有上下文）。
+     */
+    var SUBAGENT_RESUME_HINT = '可用 send_message 显式唤醒继续（保留已有上下文）';
+    var SUBAGENT_RESUMABLE_STOP_LABEL = '已停止（可唤醒）';
+
     function digestErrorText(err) {
       if (err == null) return '';
       if (typeof err === 'string') return err;
@@ -1641,7 +1648,7 @@
       }
       if (data && data.state === 'cancelled') return { key: 'cancelled', label: '已取消' };
       if (reason === 'token_budget' || (data && data.budgetExceeded === true)) {
-        return { key: 'budget', label: '预算超限' };
+        return { key: 'stopped', label: SUBAGENT_RESUMABLE_STOP_LABEL };
       }
       if (reason === 'interrupted') return { key: 'interrupted', label: '已中断' };
       if (reason === 'timeout') return { key: 'timeout', label: '超时' };
@@ -1652,15 +1659,8 @@
       var err = data && data.error && typeof data.error === 'object' ? data.error : null;
       var resultLine = digestOneLine(data && data.resultSummary, 160);
       if (statusInfo.key === 'ok') return resultLine || '(无结果摘要)';
-      if (statusInfo.key === 'budget') {
-        var spent = data && data.tokensUsed !== undefined && data.tokensUsed !== null
-          ? data.tokensUsed
-          : (err && err.spentTokens);
-        var budget = data && data.tokenBudget !== undefined && data.tokenBudget !== null && data.tokenBudget > 0
-          ? data.tokenBudget
-          : (err && err.budgetTokens);
-        var parts = [];
-        if (spent !== undefined && spent !== null && budget) parts.push('已用（有效口径） ' + spent + '/' + budget);
+      if (statusInfo.key === 'stopped') {
+        var parts = [SUBAGENT_RESUME_HINT];
         if (resultLine) parts.push('结果: ' + resultLine);
         else parts.push('无结果');
         return parts.join('；');
@@ -1683,6 +1683,9 @@
     function makeSubagentDigestItem(data) {
       var statusInfo = subagentDigestStatus(data);
       var err = data && data.error && typeof data.error === 'object' ? data.error : null;
+      var reason = err && err.reason ? String(err.reason) : '';
+      var canResume = !!(data && (data.state === 'done' || data.state === 'error' ||
+        data.state === 'cancelled' || data.canResume === true || reason === 'token_budget'));
       return {
         key: String(data.jobId === undefined || data.jobId === null ? '' : data.jobId) + '|' +
           String(data.finishedAt || '') + '|' + String(data.state || '') + '|' +
@@ -1695,27 +1698,26 @@
         status: statusInfo.key,
         statusLabel: statusInfo.label,
         summaryLine: subagentDigestSummaryLine(data, statusInfo),
-        budgetBasis: data.budgetBasis || (err && err.budgetBasis) || null,
-        budgetExceeded: data.budgetExceeded === true ||
-          !!(err && err.reason === 'token_budget'),
         hasResult: data.hasResult === true ||
           !!(data.resultSummary && String(data.resultSummary).trim()),
         errorCode: err && err.code ? String(err.code) : null,
-        errorReason: err && err.reason ? String(err.reason) : null,
+        errorReason: reason === 'token_budget' ? 'stopped' : (reason || null),
+        canResume: canResume,
+        resumeHint: canResume ? SUBAGENT_RESUME_HINT : null,
         timeBudgetMs: data && data.timeBudgetMs !== undefined ? data.timeBudgetMs : null,
         timedOut: !!(data && (data.timedOut === true || (err && err.reason === 'timeout')))
       };
     }
 
     function formatSubagentDigest(items) {
-      var counts = { ok: 0, error: 0, budget: 0, interrupted: 0, timeout: 0, cancelled: 0 };
+      var counts = { ok: 0, error: 0, stopped: 0, interrupted: 0, timeout: 0, cancelled: 0 };
       for (var i = 0; i < items.length; i++) {
         if (counts[items[i].status] !== undefined) counts[items[i].status] += 1;
       }
       var labels = [
         ['ok', '成功'],
         ['error', '失败'],
-        ['budget', '预算超限'],
+        ['stopped', SUBAGENT_RESUMABLE_STOP_LABEL],
         ['interrupted', '已中断'],
         ['timeout', '超时'],
         ['cancelled', '已取消']
@@ -2091,6 +2093,9 @@
         : 0;
       var noticeTimedOut = notice.timedOut === true ||
         (notice.error && typeof notice.error === 'object' && notice.error.reason === 'timeout');
+      var noticeState = notice.state === undefined ? null : notice.state;
+      var noticeCanResume = noticeState === 'done' || noticeState === 'error' ||
+        noticeState === 'cancelled' || errorReason === 'token_budget';
       var data = {
         parentSessionId: sid,
         parentAgentId: notice.parentAgentId === undefined ? null : notice.parentAgentId,
@@ -2120,6 +2125,8 @@
         budgetExceeded: budgetExceeded,
         budgetBasis: 'effective',
         hasResult: hasResult,
+        canResume: noticeCanResume,
+        resumeHint: noticeCanResume ? SUBAGENT_RESUME_HINT : null,
         text: typeof notice.text === 'string' ? notice.text.slice(0, 4096) : ''
       };
       try {

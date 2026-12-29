@@ -397,6 +397,97 @@
       return !!(task && task.resultSummary && String(task.resultSummary).trim());
     }
 
+    /*
+     * 面向队长（父模型）的脱敏视图：
+     * - 不暴露 token 用量/预算/剩余/豁免字段（这些内部字段仍保留在 toSummary/UI/事件里）；
+     * - 因 token 预算耗尽而停止的任务，在队长视图里只是“已停止”，提示可显式唤醒继续；
+     * - 终态任务都可通过 send_message 显式唤醒（保留已有上下文）。
+     */
+    var LEADER_HIDDEN_KEYS = {
+      usage: true,
+      cache: true,
+      tokenBudget: true,
+      tokensUsed: true,
+      tokensRemaining: true,
+      budgetExceeded: true,
+      budgetBasis: true,
+      budgetExempt: true
+    };
+    var LEADER_RESUME_HINT = '可用 send_message 显式唤醒继续（保留已有上下文）';
+    var LEADER_CONTINUE_HINT = '可用 send_message 发送消息继续（保留已有上下文）';
+    var LEADER_STOPPED_MESSAGE = '子代理已停止；可用 send_message 显式唤醒继续（保留已有上下文）';
+
+    function stripLeaderFields(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      var out = {};
+      Object.keys(value).forEach(function (k) {
+        if (LEADER_HIDDEN_KEYS[k] === true) return;
+        out[k] = value[k];
+      });
+      return out;
+    }
+
+    function leaderError(error) {
+      if (!error || typeof error !== 'object') return error;
+      if (error.reason !== 'token_budget') return clone(error);
+      return {
+        code: error.code ? String(error.code) : ((ERR && ERR.EABORT) || 'EABORT'),
+        message: LEADER_STOPPED_MESSAGE,
+        reason: 'stopped'
+      };
+    }
+
+    function leaderCanResume(summary) {
+      if (!summary) return false;
+      return summary.state === 'done' || summary.state === 'error' || summary.state === 'cancelled' ||
+        summary.state === 'running' || summary.state === 'queued';
+    }
+
+    function toLeaderSummary(summary) {
+      if (!summary || typeof summary !== 'object') return summary;
+      var out = stripLeaderFields(clone(summary));
+      out.error = leaderError(summary.error);
+      var canResume = leaderCanResume(summary) ||
+        !!(summary.error && summary.error.reason === 'token_budget');
+      out.canResume = canResume;
+      var terminal = summary.state === 'done' || summary.state === 'error' || summary.state === 'cancelled';
+      out.resumeHint = canResume ? (terminal ? LEADER_RESUME_HINT : LEADER_CONTINUE_HINT) : '';
+      return out;
+    }
+
+    function toLeaderResult(result) {
+      return stripLeaderFields(result);
+    }
+
+    function leaderListTasks(parentSessionId) {
+      return listTasks(parentSessionId).map(toLeaderSummary);
+    }
+
+    function leaderGetTask(jobId) {
+      var summary = getTask(jobId);
+      return summary ? toLeaderSummary(summary) : null;
+    }
+
+    async function leaderSendMessage(input) {
+      try {
+        return toLeaderResult(await sendMessage(input));
+      } catch (err) {
+        // 非父/非根发送者尝试唤醒预算耗尽子代理时，也不能向模型泄露预算口径。
+        if (err && err.reason === 'token_budget') {
+          throw mkError('ELIMIT', '当前无法唤醒该子代理；请由队长或用户显式唤醒', { reason: 'stopped' });
+        }
+        throw err;
+      }
+    }
+
+    async function leaderSpawn(input) {
+      return toLeaderResult(await spawn(input));
+    }
+
+    async function leaderFork(input) {
+      return toLeaderResult(await fork(input));
+    }
+
     function toSummary(task) {
       var durationMs = task.durationMs || 0;
       if (!task.finishedAt && task.createdAtMs) {
@@ -2014,6 +2105,12 @@
       sendMessage: sendMessage,
       listTasks: listTasks,
       getTask: getTask,
+      toLeaderSummary: toLeaderSummary,
+      leaderListTasks: leaderListTasks,
+      leaderGetTask: leaderGetTask,
+      leaderSendMessage: leaderSendMessage,
+      leaderSpawn: leaderSpawn,
+      leaderFork: leaderFork,
       getChildSessionId: getChildSessionId,
       hydrate: hydrate,
       dispose: dispose

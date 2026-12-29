@@ -398,9 +398,13 @@ test('digest: 成功/失败/预算超限/中断/取消/超时混合，一行摘�
   assert.equal(digestRequests.length, 1);
   const digest = lastUserContent(digestRequests[0]);
   assert.match(digest, /共 6 个队友任务结束/);
-  for (const label of ['成功 1', '失败 1', '预算超限 1', '已中断 1', '已取消 1', '超时 1']) {
+  for (const label of ['成功 1', '失败 1', '已停止（可唤醒） 1', '已中断 1', '已取消 1', '超时 1']) {
     assert.ok(digest.includes(label), 'digest 缺少分类计数: ' + label);
   }
+  // 父会话 digest 不暴露 token 用量/预算数字或旧标签。
+  assert.ok(!digest.includes('预算超限'));
+  assert.ok(!digest.includes('已用（有效口径）'));
+  assert.ok(!digest.includes('120/100'));
   for (const n of notices) {
     assert.ok(digest.includes(n.jobId));
     assert.ok(digest.includes(n.agentId));
@@ -417,9 +421,11 @@ test('digest: 成功/失败/预算超限/中断/取消/超时混合，一行摘�
   assert.ok(errLine.includes('[失败]'));
   assert.ok(errLine.includes('boom'));
   const budgetLine = digest.split('\n').find((line) => line.includes('subjob_budget')) || '';
-  assert.ok(budgetLine.includes('[预算超限]'));
-  assert.ok(budgetLine.includes('已用（有效口径） 120/100'));
+  assert.ok(budgetLine.includes('[已停止（可唤醒）]'));
+  assert.ok(budgetLine.includes('可用 send_message 显式唤醒继续'));
   assert.ok(budgetLine.includes('结果: 有效产出'));
+  assert.ok(!budgetLine.includes('预算超限'));
+  assert.ok(!budgetLine.includes('120/100'));
   const intLine = digest.split('\n').find((line) => line.includes('subjob_int')) || '';
   assert.ok(intLine.includes('[已中断]'));
   assert.ok(intLine.includes('页面刷新或关闭'));
@@ -706,7 +712,7 @@ test('digest: 父会话压缩中先累积，压缩结束后一次投递', async 
     e.name === 'run:start' && e.payload.sessionId === root.id).length, 3);
 });
 
-test('digest: 旧式仅有 error.spentTokens/budgetTokens 的预算超限通知也能正确标注', async (t) => {
+test('digest: 旧式仅有 error.spentTokens/budgetTokens 的通知在父摘要里也只显示可唤醒停止', async (t) => {
   const env = await setup(async (request) => {
     const u = lastUserContent(request);
     if (u.startsWith('[队友完成摘要]')) return makeResponse('已处理旧式预算通知');
@@ -732,9 +738,11 @@ test('digest: 旧式仅有 error.spentTokens/budgetTokens 的预算超限通知�
   await waitFor(() => env.requests.some((r) => lastUserContent(r).startsWith('[队友完成摘要]')));
   const digest = lastUserContent(env.requests.find((r) => lastUserContent(r).startsWith('[队友完成摘要]')));
   const line = digest.split('\n').find((x) => x.includes('subjob_legacy_budget')) || '';
-  assert.ok(line.includes('[预算超限]'));
-  assert.ok(line.includes('已用（有效口径） 12/10'));
+  assert.ok(line.includes('[已停止（可唤醒）]'));
+  assert.ok(line.includes('可用 send_message 显式唤醒继续'));
   assert.ok(line.includes('结果: 仍然保留的结果'));
+  assert.ok(!line.includes('预算超限'));
+  assert.ok(!line.includes('12/10'));
   const proj = await env.service.getProjection(root.id);
   const item = proj.subagents.find((s) => s.jobId === 'subjob_legacy_budget');
   assert.equal(item.tokenBudget, 10);

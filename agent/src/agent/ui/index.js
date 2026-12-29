@@ -1646,7 +1646,7 @@
       if (st === 'error') {
         if (timeout) return { key: 'error', label: '执行超时' };
         if (interrupted) return { key: 'interrupted', label: '已中断' };
-        if (budget) return { key: 'error', label: '预算超限' };
+        if (budget) return { key: 'error', label: '预算耗尽（可唤醒继续）' };
         return { key: 'error', label: '失败' };
       }
       if (st === 'cancelled') return { key: 'cancelled', label: timeout ? '已停止（超时）' : '已取消' };
@@ -6382,7 +6382,7 @@
           var saHasResult = sa.hasResult === true || !!(sa.resultSummary && String(sa.resultSummary).trim());
           var saBudgetWithResult = saBudgetExceeded && saHasResult;
           var stateLabel = saState === 'done' ? '已完成'
-            : (saState === 'error' ? (saTimeout ? '执行超时' : (saInterrupted ? '已中断' : (saBudgetExceeded ? (saBudgetWithResult ? '预算超限（有结果）' : '预算超限') : '失败')))
+            : (saState === 'error' ? (saTimeout ? '执行超时' : (saInterrupted ? '已中断' : (saBudgetExceeded ? (saBudgetWithResult ? '预算耗尽（有结果，可唤醒继续）' : '预算耗尽（可唤醒继续）') : '失败')))
               : (saState === 'cancelled' ? (saTimeout ? '已停止（超时）' : '已取消')
                 : (saState === 'running' ? '运行中' : '排队中')));
           var statePill = saState === 'done' ? 'ok'
@@ -6504,7 +6504,7 @@
           }
           if (sa.brief) card.appendChild(el('div', 'ag-subagent-brief', H().truncateChars(String(sa.brief), 260)));
           if (saBudgetWithResult) {
-            var budgetWarn = '预算超限（有结果）：已保留本次生成结果。';
+            var budgetWarn = '预算耗尽（有结果，可唤醒继续）：已保留本次生成结果。';
             if (budgetEffective) budgetWarn += ' 预算按有效口径（未命中缓存输入 + 输出）计算。';
             if (saError && saError.message) budgetWarn += ' ' + String(saError.message);
             card.appendChild(el('div', 'ag-subagent-warn', budgetWarn));
@@ -6810,7 +6810,7 @@
       var ok = p.ok === true || p.state === 'done';
       var budgetWithResult = !!(p.error && p.error.reason === 'token_budget') &&
         (p.hasResult === true || !!(p.resultSummary && String(p.resultSummary).trim()));
-      if (budgetWithResult) notify('子代理预算超限（有结果）：' + title, 'warn');
+      if (budgetWithResult) notify('子代理预算耗尽（有结果，可唤醒继续）：' + title, 'warn');
       else notify('子代理' + (ok ? '完成' : '结束') + '：' + title, ok ? 'info' : 'warn');
     }
 

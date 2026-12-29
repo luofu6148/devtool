@@ -1208,6 +1208,146 @@ test('预算: tokenBudget 超额按有效 usage 口径标记 token_budget', asyn
   assert.ok(notice.text.includes('token_budget'));
 });
 
+test('leader 视图: token 预算耗尽后列表脱敏且可唤醒；native 工具不暴露预算字段', async (t) => {
+  const env = await setup(
+    { tokenBudget: 10, timeBudgetMs: 60000 },
+    {
+      getContext: {
+        usage: { session: { promptTokens: 6, outputTokens: 6 }, agents: [] },
+        cache: { hitRate: 0 }
+      }
+    }
+  );
+  t.after(() => env.manager.dispose());
+  const root = await initRoot(env);
+  const a = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '队长视图预算任务' });
+  const activeLeader = env.manager.leaderGetTask(a.jobId);
+  assert.equal(activeLeader.canResume, true, '运行/排队中的子代理也应可由 send_message 继续');
+  assert.match(activeLeader.resumeHint, /send_message/);
+  env.service.emit('run:start', { sessionId: a.sessionId, runId: 'run_leader' });
+  await waitFor(() => env.manager.getTask(a.jobId).turns === 1);
+  env.service.emit('run:finish', {
+    sessionId: a.sessionId,
+    runId: 'run_leader',
+    status: 'done',
+    finalText: '部分结果',
+    error: null
+  });
+  await waitFor(() => env.service.calls.notifyFinished.length === 1);
+
+  // 内部摘要仍保留预算字段（UI/内部测试可见）。
+  const internal = env.manager.getTask(a.jobId);
+  assert.equal(internal.error.reason, 'token_budget');
+  assert.equal(internal.tokenBudget, 10);
+  assert.equal(internal.budgetExceeded, true);
+
+  const HIDDEN = ['usage', 'cache', 'tokenBudget', 'tokensUsed', 'tokensRemaining',
+    'budgetExceeded', 'budgetBasis', 'budgetExempt'];
+  const HIDDEN_ERROR = ['spentTokens', 'budgetTokens', 'budgetBasis', 'uncachedInputTokens',
+    'outputTokens', 'rawTokens', 'cacheReadTokens', 'tokensUsed', 'tokensRemaining'];
+  function assertSanitizedTask(task) {
+    assert.equal(task.canResume, true);
+    assert.match(task.resumeHint, /send_message/);
+    assert.ok(!/预算|token|budget/i.test(task.resumeHint));
+    if (task.error) {
+      assert.equal(task.error.reason, 'stopped');
+      assert.ok(!/预算|token|budget/i.test(task.error.message), '队长错误文本不应提到预算/token');
+    }
+    for (const key of HIDDEN) {
+      assert.equal(Object.prototype.hasOwnProperty.call(task, key), false, '不应暴露字段: ' + key);
+    }
+    if (task.error) {
+      for (const key of HIDDEN_ERROR) {
+        assert.equal(Object.prototype.hasOwnProperty.call(task.error, key), false, '错误不应暴露字段: ' + key);
+      }
+    }
+  }
+
+  const leaderList = env.manager.leaderListTasks(root.id);
+  const leaderTask = leaderList.find((it) => it.jobId === a.jobId);
+  assert.ok(leaderTask);
+  assert.ok(leaderTask.error);
+  assertSanitizedTask(leaderTask);
+  assertSanitizedTask(env.manager.leaderGetTask(a.jobId));
+  assertSanitizedTask(env.manager.toLeaderSummary(internal));
+
+  const defs = env.AG.createSubagentTools({ subagentRef: { manager: env.manager } });
+  const ctx = { sessionId: root.id, agentId: 'root' };
+  const listDef = defs.find((d) => d.id === 'subagent.list');
+  const waitDef = defs.find((d) => d.id === 'subagent.wait');
+  const sendDef = defs.find((d) => d.id === 'send_message');
+
+  const listed = await listDef.run({}, ctx);
+  assert.equal(listed.ok, true);
+  assertSanitizedTask(listed.tasks.find((it) => it.jobId === a.jobId));
+  const waited = await waitDef.run({ jobId: a.jobId, timeoutMs: 50 }, ctx);
+  assertSanitizedTask(waited.tasks[0]);
+
+  // 队长通过 native send_message 显式唤醒：成功继续，返回结果也不含预算字段。
+  const sent = await sendDef.run({ to: a.agentId, content: '继续' }, ctx);
+  assert.equal(sent.ok, true);
+  for (const key of HIDDEN) {
+    assert.equal(Object.prototype.hasOwnProperty.call(sent, key), false, 'send_message 不应暴露字段: ' + key);
+  }
+  assert.equal(env.manager.getTask(a.jobId).budgetExempt, true);
+  env.service.emit('run:start', { sessionId: a.sessionId, runId: 'run_leader_wake' });
+  await waitFor(() => env.manager.getTask(a.jobId).state === 'running');
+  env.service.emit('run:finish', {
+    sessionId: a.sessionId,
+    runId: 'run_leader_wake',
+    status: 'done',
+    finalText: '唤醒后完成',
+    error: null
+  });
+  await waitFor(() => env.manager.getTask(a.jobId).state === 'done');
+  const resumed = await listDef.run({}, ctx);
+  const resumedTask = resumed.tasks.find((it) => it.jobId === a.jobId);
+  assertSanitizedTask(resumedTask);
+  assert.equal(resumedTask.state, 'done');
+  assert.equal(resumedTask.error, null);
+});
+
+test('leader 视图: 默认 tokenBudget=0 的任务也不向队长暴露预算字段', async (t) => {
+  const env = await setup(
+    { tokenBudget: undefined, timeBudgetMs: 60000 },
+    {
+      getContext: {
+        usage: { session: { promptTokens: 180000, outputTokens: 20000 }, agents: [] },
+        cache: { hitRate: 0 }
+      }
+    }
+  );
+  t.after(() => env.manager.dispose());
+  const root = await initRoot(env);
+  const a = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '默认不限预算' });
+  env.service.emit('run:start', { sessionId: a.sessionId, runId: 'run_unlimited_leader' });
+  await waitFor(() => env.manager.getTask(a.jobId).turns === 1);
+  env.service.emit('run:finish', {
+    sessionId: a.sessionId,
+    runId: 'run_unlimited_leader',
+    status: 'done',
+    finalText: '完成',
+    error: null
+  });
+  await waitFor(() => env.manager.getTask(a.jobId).state === 'done');
+  const internal = env.manager.getTask(a.jobId);
+  assert.equal(internal.tokenBudget, 0);
+  const leaderTask = env.manager.leaderGetTask(a.jobId);
+  assert.equal(leaderTask.state, 'done');
+  assert.equal(leaderTask.canResume, true);
+  assert.match(leaderTask.resumeHint, /send_message/);
+  for (const key of ['usage', 'cache', 'tokenBudget', 'tokensUsed', 'tokensRemaining',
+    'budgetExceeded', 'budgetBasis', 'budgetExempt']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(leaderTask, key), false, '不应暴露字段: ' + key);
+  }
+  const defs = env.AG.createSubagentTools({ subagentRef: { manager: env.manager } });
+  const listed = await defs.find((d) => d.id === 'subagent.list').run({}, { sessionId: root.id, agentId: 'root' });
+  for (const key of ['usage', 'cache', 'tokenBudget', 'tokensUsed', 'tokensRemaining',
+    'budgetExceeded', 'budgetBasis', 'budgetExempt']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(listed.tasks[0], key), false, '不应暴露字段: ' + key);
+  }
+});
+
 test('预算: 未配置 tokenBudget 时默认 0（不限），大 usage 不触发 token_budget', async (t) => {
   const env = await setup(
     { tokenBudget: undefined, timeBudgetMs: 60000 },

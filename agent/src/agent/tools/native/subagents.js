@@ -3,7 +3,7 @@
 
   /*
    * A2.1 子代理工具：subagent_spawn / subagent_fork / send_message。
-   * 子代理 run 仍走同一个 AgentService/loop，只是独立 session/上下文/预算。
+   * 子代理 run 仍走同一个 AgentService/loop，只是独立 session/上下文。
    */
 
   function requireManager(ref) {
@@ -22,7 +22,7 @@
         title: '启动子代理（新上下文）',
         group: '子代理',
         risk: 'write',
-        description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史，也看不到父会话当前回合；按自己的上下文/预算运行。完成后父会话收到摘要；开发者模式默认不继承（仅队长会话开启且允许继承时可用 runtime_topEval）。',
+        description: '启动一个独立子代理。它只看到本次 brief，不继承父会话历史，也看不到父会话当前回合；按自己的上下文运行。完成后父会话收到摘要；开发者模式默认不继承（仅队长会话开启且允许继承时可用 runtime_topEval）。',
         input: {
           type: 'object',
           properties: {
@@ -33,7 +33,7 @@
         run: async function (args, ctx) {
           args = args || {};
           var manager = requireManager(ref);
-          return await manager.spawn({
+          return await manager.leaderSpawn({
             parentSessionId: ctx && ctx.sessionId,
             parentAgentId: (ctx && ctx.agentId) || 'root',
             brief: args.brief,
@@ -46,7 +46,7 @@
         title: '启动子代理（继承父历史投影）',
         group: '子代理',
         risk: 'write',
-        description: '启动一个继承父会话历史投影的子代理。它只继承父会话到已完成边界的压缩投影；不包含父会话当前进行中的回合，也看不到父当前工具调用之后的新内容。按自己的上下文/预算继续；开发者模式默认不继承。',
+        description: '启动一个继承父会话历史投影的子代理。它只继承父会话到已完成边界的压缩投影；不包含父会话当前进行中的回合，也看不到父当前工具调用之后的新内容。按自己的上下文继续；开发者模式默认不继承。',
         input: {
           type: 'object',
           properties: {
@@ -57,7 +57,7 @@
         run: async function (args, ctx) {
           args = args || {};
           var manager = requireManager(ref);
-          return await manager.fork({
+          return await manager.leaderFork({
             parentSessionId: ctx && ctx.sessionId,
             parentAgentId: (ctx && ctx.agentId) || 'root',
             brief: args.brief,
@@ -70,7 +70,7 @@
         title: '给队友发消息',
         group: '子代理',
         risk: 'read',
-        description: '向同一根树内的父代理/子代理/兄弟代理发送一条消息；发送者身份自动附带。消息进入接收者收件箱：运行中在下一模型 step 前处理，空闲时启动一次 run；不是同回合即时 steer；已结束的子代理可在轮次/预算内继续（新一轮 run）。',
+        description: '向同一根树内的父代理/子代理/兄弟代理发送一条消息；发送者身份自动附带。消息进入接收者收件箱：运行中在下一模型 step 前处理，空闲时启动一次 run；不是同回合即时 steer；已结束或已停止的子代理可显式唤醒继续（新一轮 run，保留已有上下文）。任务列表/等待结果里的 canResume/resumeHint 表示是否可用本工具显式唤醒。',
         input: {
           type: 'object',
           properties: {
@@ -81,7 +81,7 @@
         run: async function (args, ctx) {
           args = args || {};
           var manager = requireManager(ref);
-          return await manager.sendMessage({
+          return await manager.leaderSendMessage({
             fromSessionId: ctx && ctx.sessionId,
             fromAgentId: (ctx && ctx.agentId) || 'root',
             to: args.to,
@@ -134,11 +134,11 @@
         title: '查看队友任务',
         group: '子代理',
         risk: 'read',
-        description: '列出当前会话直接发起的子代理/队友任务及状态（排队/运行/完成/失败/取消）；不返回完整消息或 trace。',
+        description: '列出当前会话直接发起的子代理/队友任务及状态（排队/运行/完成/失败/取消）；不返回完整消息或 trace。任务带 canResume/resumeHint：为 true 时可用 send_message 显式唤醒继续（保留已有上下文）。',
         input: { type: 'object', properties: {}, additionalProperties: false },
         run: async function (args, ctx) {
           var manager = requireManager(ref);
-          var tasks = manager.listTasks(ctx && ctx.sessionId);
+          var tasks = manager.leaderListTasks(ctx && ctx.sessionId);
           return { ok: true, count: tasks.length, tasks: tasks };
         }
       },
@@ -147,7 +147,7 @@
         title: '等待队友任务',
         group: '子代理',
         risk: 'read',
-        description: '等待指定 jobId/jobIds，或当前会话全部直接子代理结束；支持 timeoutMs（默认 30000，最大 600000）。超时或被取消不杀子代理，返回当前状态。',
+        description: '等待指定 jobId/jobIds，或当前会话全部直接子代理结束；支持 timeoutMs（默认 30000，最大 600000）。超时或被取消不杀子代理，返回当前状态。返回的任务带 canResume/resumeHint：为 true 时可用 send_message 显式唤醒继续（保留已有上下文）。',
         input: {
           type: 'object',
           properties: {
@@ -192,13 +192,15 @@
               return !wanted || wanted[t.jobId] === true;
             });
             if (!current.length || current.every(terminal)) {
-              return { ok: true, timedOut: false, tasks: current };
+              return { ok: true, timedOut: false, tasks: current.map(manager.toLeaderSummary) };
             }
             if (signal && signal.aborted) {
               throw AG.makeError(AG.ERR.EABORT, '等待子代理被取消', { aborted: true, reason: 'user' });
             }
             var elapsed = Date.now() - started;
-            if (elapsed >= timeoutMs) return { ok: true, timedOut: true, tasks: current };
+            if (elapsed >= timeoutMs) {
+              return { ok: true, timedOut: true, tasks: current.map(manager.toLeaderSummary) };
+            }
             var waitMs = Math.max(1, Math.min(150, timeoutMs - elapsed));
             await new Promise(function (resolve) { setTimeout(resolve, waitMs); });
           }

@@ -246,7 +246,7 @@ test('inbox: busy 父 run 中后台 job 完成 → 下一 step 注入当前 run�
   assert.equal(env.service.getInbox(root.id).pending, 0);
 });
 
-test('inbox: busy 父 run 最终答复前收到 job+队友通知 → 同 run 注入并增量处理，失败/预算不丢', async (t) => {
+test('inbox: busy 父 run 最终答复前收到 job+队友通知 → 同 run 注入并增量处理，失败/停止不丢', async (t) => {
   const gate1 = deferred();
   const gate2 = deferred();
   const env = await setup(async (request) => {
@@ -257,7 +257,7 @@ test('inbox: busy 父 run 最终答复前收到 job+队友通知 → 同 run 注
     }
     if (u.startsWith('[收件箱]')) {
       await gate2.promise;
-      return makeResponse('增量补充：已处理后台失败与队友预算超限');
+      return makeResponse('增量补充：已处理后台失败与队友停止');
     }
     return makeResponse('其他');
   }, { serviceOptions: { subagentDigestDelayMs: 30 } });
@@ -299,13 +299,16 @@ test('inbox: busy 父 run 最终答复前收到 job+队友通知 → 同 run 注
   assert.match(injected, /job_ok_1/);
   assert.match(injected, /subjob_budget_1/);
   assert.match(injected, /job boom/);
-  assert.match(injected, /\[预算超限\]/);
+  assert.match(injected, /\[已停止（可唤醒）\]/);
+  assert.match(injected, /可用 send_message 显式唤醒继续/);
+  assert.ok(!injected.includes('预算超限'));
+  assert.ok(!injected.includes('12/10'));
   assert.match(injected, /部分结果/);
 
   gate2.resolve();
   const res = await p.promise;
   assert.equal(res.status, 'done');
-  assert.equal(res.finalText, '第一版验收报告\n\n增量补充：已处理后台失败与队友预算超限');
+  assert.equal(res.finalText, '第一版验收报告\n\n增量补充：已处理后台失败与队友停止');
   assert.equal(runStarts(env, root.id), 1);
   assert.equal(runFinishes(env, root.id), 1);
 
