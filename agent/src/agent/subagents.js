@@ -11,7 +11,7 @@
    *  - AG.createSubagentManager({ store, service, maxDepth?, maxChildrenPerParent?,
    *      maxTurnsPerChild?, maxMessagesPerSession?, maxMessageChars?,
    *      maxMessagesPerPair?, maxTotalMessageChars?, timeBudgetMs?,
-   *      tokenBudget?, pollMs?, cancelTimeoutMs?, resultSummaryMaxChars? })
+   *      tokenBudget?, maxTurnsPerChild?, pollMs?, cancelTimeoutMs?, resultSummaryMaxChars? })
    *      tokenBudget 按子代理会话累计的有效 tokens 计：
    *      uncachedInputTokens + outputTokens（缓存命中不占预算；默认 0=不限，只有显式配置才启用硬预算）。
    *      tokenBudget 会同步给 service/loop，在模型 step 边界检查并停止新请求。
@@ -36,7 +36,8 @@
   var DEFAULT_MAX_DEPTH = 1;
   // DSH 默认 maxActiveSubagents=8；当前 maxDepth=1，即每个会话树最多 8 个直接队友。
   var DEFAULT_MAX_CHILDREN = 8;
-  var DEFAULT_MAX_TURNS = 4;
+  // 轮次默认不限（0=不限）；只有显式 maxTurnsPerChild > 0 才按 run 次数限制。
+  var DEFAULT_MAX_TURNS = 0;
   var DEFAULT_MAX_MESSAGES = 8;
   var DEFAULT_MAX_MESSAGE_CHARS = 4000;
   var DEFAULT_MAX_MESSAGES_PER_PAIR = 4;
@@ -258,7 +259,7 @@
 
     var maxDepth = countOption(options.maxDepth, DEFAULT_MAX_DEPTH, true);
     var maxChildrenPerParent = countOption(options.maxChildrenPerParent, DEFAULT_MAX_CHILDREN, false);
-    var maxTurnsPerChild = countOption(options.maxTurnsPerChild, DEFAULT_MAX_TURNS, false);
+    var maxTurnsPerChild = countOption(options.maxTurnsPerChild, DEFAULT_MAX_TURNS, true);
     var maxMessagesPerSession = countOption(options.maxMessagesPerSession, DEFAULT_MAX_MESSAGES, false);
     var maxMessageChars = countOption(options.maxMessageChars, DEFAULT_MAX_MESSAGE_CHARS, false);
     var maxMessagesPerPair = countOption(options.maxMessagesPerPair, DEFAULT_MAX_MESSAGES_PER_PAIR, false);
@@ -1586,7 +1587,7 @@
           if (targetTask.finishInFlight) {
             throw mkError('EINVAL', '子代理正在收尾，请稍后重试', { reason: 'child_finishing' });
           }
-          if ((targetTask.turns || 0) + (targetTask.pendingTurns || 0) >= maxTurnsPerChild) {
+          if (maxTurnsPerChild > 0 && (targetTask.turns || 0) + (targetTask.pendingTurns || 0) >= maxTurnsPerChild) {
             throw mkError('ELIMIT', '子代理轮次预算已用尽（' + maxTurnsPerChild + '）', {
               reason: 'child_turn_limit',
               limit: maxTurnsPerChild
@@ -1594,7 +1595,7 @@
           }
           resumeTaskPending = targetTask;
         }
-        if (!resumeTaskPending && (targetTask.turns || 0) + (targetTask.pendingTurns || 0) >= maxTurnsPerChild) {
+        if (maxTurnsPerChild > 0 && !resumeTaskPending && (targetTask.turns || 0) + (targetTask.pendingTurns || 0) >= maxTurnsPerChild) {
           throw mkError('ELIMIT', '子代理轮次预算已用尽（' + maxTurnsPerChild + '）', {
             reason: 'child_turn_limit',
             limit: maxTurnsPerChild

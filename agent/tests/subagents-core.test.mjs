@@ -639,6 +639,19 @@ test('限制: maxTurnsPerChild 按 run 次数拒绝 send_message（含已排队�
   );
 });
 
+test('限制: maxTurnsPerChild 默认 0（不限），可继续超过旧默认 4 轮', async (t) => {
+  const env = await setup({ maxTurnsPerChild: undefined, maxChildrenPerParent: 1, maxMessagesPerPair: 10 }, { forceQueue: true });
+  t.after(() => env.manager.dispose());
+  const root = await initRoot(env);
+  const a = await env.manager.spawn({ parentSessionId: root.id, parentAgentId: 'root', brief: '默认轮次不限' });
+  for (let i = 0; i < 5; i++) {
+    const r = await env.manager.sendMessage({
+      fromSessionId: root.id, fromAgentId: 'root', to: a.agentId, content: '继续 ' + i
+    });
+    assert.equal(r.ok, true, '第 ' + (i + 1) + ' 次继续应被允许');
+  }
+});
+
 test('fork: 只复制父会话已完成边界历史，排除当前 open run，保留工具配对', async (t) => {
   const env = await setup();
   t.after(() => env.manager.dispose());
