@@ -1,9 +1,9 @@
 {
   "schema": "devtool-agent/1",
   "name": "devtool-agent",
-  "version": "2.7.6",
+  "version": "2.7.7",
   "requires": {
-    "devtool": ">=0.3.27"
+    "devtool": ">=0.3.28"
   },
   "order": [
     "util.js",

@@ -233,8 +233,8 @@ test('自动压缩：Provider 用量越过阈值后先压缩再发下一轮；�
     });
   });
   const env = await makeService(AG, fake.provider, {
-    // 留出系统提示词增长空间：阈值 4320 > 当前估计 4081，仍低于 Provider 报的 4500 以触发自动压缩。
-    contextWindow: 5400,
+    // 阈值 4480：仍低于 Provider 报的 4500 触发自动压缩，并给变长的系统提示词留出余量。
+    contextWindow: 5600,
     maxOutputTokens: 100,
     compactionOptions: {
       headroomTokens: 200,

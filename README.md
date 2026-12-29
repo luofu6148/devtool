@@ -25,8 +25,8 @@ devtool 的 Agent 是**纯前端 Agent**：应用侧没有后端 Agent 服务，
 
 | 产物 | 当前版本 | 约束 |
 | --- | --- | --- |
-| `dist/devtool.html` | 0.3.27 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
-| `agent/dist/devtool-agent.json` | 2.7.6 | 要求 devtool >= 0.3.27；以 JSON 包安装，不受 HTML 的 1 MiB 限制；包内代码总量上限 4 MiB |
+| `dist/devtool.html` | 0.3.28 | 硬上限 1,000,000 字节；单文件，可直接打开（WebCrypto 要求安全上下文） |
+| `agent/dist/devtool-agent.json` | 2.7.7 | 要求 devtool >= 0.3.28；以 JSON 包安装，不受 HTML 的 1 MiB 限制；包内代码总量上限 4 MiB |
 
 `dist/` 是构建输出，不进入 Git。发布产物必须从冻结的发布提交重新运行构建脚本生成，体积、`buildId`/`sourceHash` 和 SHA-256 以 Release 附件及校验文件为准；不要复用旧构建，也不要把仓库中原有的旧 `dist/` 当作当前源码产物。
 
